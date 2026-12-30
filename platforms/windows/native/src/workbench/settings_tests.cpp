@@ -128,6 +128,7 @@ void TestSsf(const std::filesystem::path& root) {
   auto broken = skin::Path(id);
   std::filesystem::resize_file(broken.replace_extension(L".xsb"), 4);
   Check(!SkinBar::Load(id), "ignore a truncated optional status cache");
+  Check(ImportSsf(path) == id && SkinBar::Load(id), "reimport restores missing status data");
   for (bool vertical : {false, true}) {
     auto loaded = skin::Load(id, vertical);
     Check(loaded && loaded->header.normal == 0x123456 &&

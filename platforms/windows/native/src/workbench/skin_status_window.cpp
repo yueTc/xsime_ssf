@@ -35,11 +35,14 @@ void Remember(HWND hwnd) {
 SkinStatusWindow::~SkinStatusWindow() {
   if (hwnd_) DestroyWindow(hwnd_);
 }
-void SkinStatusWindow::Select(const std::string& id) {
-  if (id == id_) return;
+void SkinStatusWindow::Select(const std::string& id, std::uint64_t revision) {
+  // Reimport can add a missing status cache without changing the skin id.
+  // Retry on settings changes only, never on each workbench repaint.
+  if (id == id_ && (bar_ || id.empty() || revision == revision_)) return;
+  revision_ = revision;
   Hide();
   id_ = id;
-  bar_ = SkinBar::Load(id);
+  bar_ = id.empty() ? std::nullopt : SkinBar::Load(id);
 }
 void SkinStatusWindow::CancelPress() {
   holding_ = dragging_ = false;

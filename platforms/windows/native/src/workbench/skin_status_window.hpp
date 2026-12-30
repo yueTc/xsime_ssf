@@ -10,7 +10,7 @@ class SkinStatusWindow {
   ~SkinStatusWindow();
   SkinStatusWindow(const SkinStatusWindow&) = delete;
   SkinStatusWindow& operator=(const SkinStatusWindow&) = delete;
-  void Select(const std::string& id);
+  void Select(const std::string& id, std::uint64_t revision);
   bool Enabled() const { return bar_.has_value(); }
   void Tick(Target target);
   void Hide();
@@ -24,6 +24,7 @@ class SkinStatusWindow {
   engine::ModeButton Hit(LPARAM point) const;
   Handler handler_;
   std::string id_;
+  std::uint64_t revision_ = 0;
   std::optional<SkinBar> bar_;
   HWND hwnd_ = nullptr;
   Target target_{};

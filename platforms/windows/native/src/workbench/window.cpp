@@ -1208,7 +1208,7 @@ void Window::Update() {
   mode = static_cast<ui::BufferMode>(state.value("mode", 0));
   UpdateTargetIcon(state.value("target_pid", 0U));
   const auto config = runtime.Configuration();
-  skin_status.Select(config.show_skin_status ? config.candidate_skin : "");
+  skin_status.Select(config.show_skin_status ? config.candidate_skin : "", config.revision);
   if (configured_width != config.buffer_width) {
     configured_width = config.buffer_width;
     RECT frame{}; GetWindowRect(window, &frame);
@@ -1946,7 +1946,7 @@ void RunWindow(Runtime& runtime, const std::function<void()>& stop,
     SendMessageW(ui.tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
   }
   WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
-  ui.skin_status.Select(config.show_skin_status ? config.candidate_skin : "");
+  ui.skin_status.Select(config.show_skin_status ? config.candidate_skin : "", config.revision);
   SetTimer(window, 1, 25, nullptr);
   if (commands) commands->Attach(window);
   if (account) account->Observe([&ui] {
