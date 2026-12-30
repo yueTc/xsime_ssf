@@ -194,9 +194,22 @@ void CandidateWindow::Hide() noexcept {
   }
 }
 
-bool CandidateWindow::EnsureWindow() noexcept {
+bool CandidateWindow::EnsureWindow(bool skinned) noexcept {
   if (!smooth_shapes_) smooth_shapes_ = ui::AcquireSmoothShapes();
-  if (window_ != nullptr) return true;
+  if (window_ && skin_window_ == skinned) return true;
+  // CS_DROPSHADOW follows the rectangular HWND, including transparent pixels.
+  // Use distinct classes so a skin never changes other TSF clients' shadows.
+  RECT previous{};
+  if (window_) {
+    GetWindowRect(window_, &previous);
+    if (IsWindowVisible(window_))
+      NotifyWinEvent(EVENT_OBJECT_IME_HIDE, window_, OBJID_CLIENT, CHILDID_SELF);
+    // Retire the popup without clearing the host and composition in WM_DESTROY.
+    SetWindowLongPtrW(window_, GWLP_USERDATA, 0);
+    DestroyWindow(window_);
+    window_ = nullptr;
+  }
+  skin_window_ = skinned;
   HINSTANCE instance = module::Instance();
   if (instance == nullptr) instance = GetModuleHandleW(nullptr);
   if (instance == nullptr) return false;
@@ -205,17 +218,19 @@ bool CandidateWindow::EnsureWindow() noexcept {
   window_class.cbSize = sizeof(window_class);
   window_class.lpfnWndProc = WindowProcedure;
   window_class.hInstance = instance;
-  window_class.lpszClassName = kCandidateWindowClass;
+  window_class.lpszClassName = skinned ? kSkinCandidateWindowClass : kCandidateWindowClass;
   window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   window_class.hbrBackground =
       static_cast<HBRUSH>(GetStockObject(NULL_BRUSH));
-  window_class.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
+  window_class.style = CS_HREDRAW | CS_VREDRAW;
+  if (!skinned) window_class.style |= CS_DROPSHADOW;
   RegisterClassExW(&window_class);
 
   window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
                                 WS_EX_NOACTIVATE | WS_EX_NOINHERITLAYOUT |
                                 WS_EX_LAYERED,
-                            kCandidateWindowClass, L"", WS_POPUP, 0, 0, 0, 0,
+                            window_class.lpszClassName, L"", WS_POPUP,
+                            previous.left, previous.top, 0, 0,
                             owner_, nullptr, instance, this);
   return window_ != nullptr;
 }
@@ -250,7 +265,7 @@ void CandidateWindow::Update(const CandidateSnapshot& snapshot) noexcept {
     }
     snapshot_ = snapshot;
     PublishSnapshot(snapshot_);
-    if (EnsureWindow()) LayoutAndShow(snapshot_);
+    if (window_ || EnsureWindow(skin_ && snapshot_.matrix_rows.empty())) LayoutAndShow(snapshot_);
   } catch (...) {
     Hide();
   }
@@ -281,6 +296,11 @@ void CandidateWindow::LayoutAndShow(
       use_skin_ = space >= static_cast<float>(requested.strip_height_dip);
       if (use_skin_) height_dip = (std::min)(height_dip, static_cast<float>(panel->height));
     }
+  }
+  // A matrix or a fixed panel that cannot fit uses the native popup.
+  if (!EnsureWindow(use_skin_)) {
+    Hide();
+    return;
   }
   const auto metrics = Metrics();
   const auto* style = use_skin_ ? &skin_->style : nullptr;

@@ -45,13 +45,16 @@ int main() {
   snapshot.caret_rect = {100, 100, 100, 124};
   snapshot.items = {{L"1", L"你好", L""}};
   candidate.Update(snapshot);
-  HWND popup = nullptr;
-  DWORD process = 0;
-  while ((popup = FindWindowExW(nullptr, popup, kCandidateWindowClass, nullptr))) {
-    GetWindowThreadProcessId(popup, &process);
-    if (process == GetCurrentProcessId()) break;
-  }
-  Check(popup && process == GetCurrentProcessId(), "test owns its isolated popup");
+  const auto find_popup = [owner](const wchar_t* name) -> HWND {
+    HWND found = nullptr;
+    while ((found = FindWindowExW(nullptr, found, name, nullptr))) {
+      if (GetWindow(found, GW_OWNER) == owner) return found;
+    }
+    return nullptr;
+  };
+  HWND popup = find_popup(kCandidateWindowClass);
+  Check(popup && (GetClassLongPtrW(popup, GCL_STYLE) & CS_DROPSHADOW),
+        "native popup uses its original shadow class");
   UpdateWindow(popup);
   Check(candidate.IsVisible(), "layered candidate paints and remains visible");
   Check(GetWindow(popup, GW_OWNER) == owner, "candidate is owned by its input host");
@@ -211,6 +214,12 @@ int main() {
   snapshot.matrix_rows.clear();
   snapshot.highlighted = 0;
   candidate.Update(snapshot);
+  popup = find_popup(kSkinCandidateWindowClass);
+  Check(popup && !find_popup(kCandidateWindowClass) &&
+        !(GetClassLongPtrW(popup, GCL_STYLE) & CS_DROPSHADOW) &&
+        (GetWindowLongPtrW(popup, GWL_EXSTYLE) & WS_EX_LAYERED),
+        "transparent skin has no rectangular system shadow or stale native popup");
+  Check(GetForegroundWindow() == foreground, "switching classes preserves focus");
   UpdateWindow(popup);
   GetClientRect(popup, &skinned);
   Check(candidate.IsVisible() && skinned.bottom == px(98), "fixed-height horizontal skin paints");
@@ -230,6 +239,10 @@ int main() {
   GetClientRect(popup, &skinned);
   Check(skinned.bottom == px(250), "vertical orientation reloads its own frames");
   candidate.SetSkin("");
+  popup = find_popup(kCandidateWindowClass);
+  Check(popup && !find_popup(kSkinCandidateWindowClass) &&
+        (GetClassLongPtrW(popup, GCL_STYLE) & CS_DROPSHADOW),
+        "switching back restores the native shadow and owner");
   GetClientRect(popup, &skinned);
   Check(skinned.bottom == px(68), "restoring the native theme clears the skin size");
   std::filesystem::remove_all(root);

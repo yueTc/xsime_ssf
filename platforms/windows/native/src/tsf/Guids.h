@@ -53,5 +53,6 @@ inline const wchar_t* const kDisplayName = rimes::branding::Name();
 #endif
 inline constexpr wchar_t kDllFileName[] = L"RimesTsf.dll";
 inline constexpr wchar_t kCandidateWindowClass[] = L"Rimes.CandidateWindow";
+inline constexpr wchar_t kSkinCandidateWindowClass[] = L"Rimes.CandidateWindow.Skin";
 
 }  // namespace rimes::windows::tsf

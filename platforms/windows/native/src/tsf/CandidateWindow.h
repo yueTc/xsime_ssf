@@ -129,7 +129,8 @@ class CandidateWindow {
   bool use_skin_ = false;
   int skin_frame_ = 0;
   std::shared_ptr<void> smooth_shapes_;
-  bool EnsureWindow() noexcept;
+  bool skin_window_ = false;
+  bool EnsureWindow(bool skinned) noexcept;
   void LayoutAndShow(const CandidateSnapshot& snapshot);
   void Paint(HDC device) const;
   int HitIndex(int x_px, int y_px) const noexcept;
