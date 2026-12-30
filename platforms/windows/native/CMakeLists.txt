@@ -148,6 +148,8 @@ add_library(RimesWorkbench STATIC
     src/workbench/connection_secrets.cpp
     src/workbench/parity_settings.cpp
     src/workbench/ssf_import.cpp
+    src/workbench/skin_bar.cpp
+    src/workbench/skin_status_window.cpp
     src/workbench/connection_probe.cpp
     src/workbench/codex_cli.cpp src/workbench/local_translation.cpp
     src/workbench/claude_cli.cpp src/plugin_core/latex_core.cpp

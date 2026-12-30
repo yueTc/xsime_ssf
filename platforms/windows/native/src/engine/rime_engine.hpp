@@ -6,6 +6,7 @@
 #include <string>
 
 #include "rime_snapshot.hpp"
+#include "input_modes.hpp"
 #include "../../../../../Shared/InputHabits/rime_options.hpp"
 
 namespace rimes::windows::engine {
@@ -58,6 +59,7 @@ class RimeEngine final {
   bool DestroySession(SessionId session, std::string* error = nullptr) noexcept;
   [[nodiscard]] bool IsAsciiMode(SessionId session) const noexcept;
 
+  bool StatusModes(SessionId session, ModeButton button, InputModes* modes) noexcept;
   bool Configure(SessionId session, const std::string& schema, bool ascii,
                  bool traditional, bool ascii_punctuation,
                  std::string* error = nullptr, unsigned candidate_count = 9,

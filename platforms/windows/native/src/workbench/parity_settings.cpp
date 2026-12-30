@@ -496,6 +496,9 @@ void ParitySettings::Create(HWND parent, const Settings &settings, ConnectorUiSe
   p.Combo(6036);
   p.Button(6037, L"导入搜狗皮肤…");
   p.Label(6136, L"候选窗皮肤");
+  p.Label(6138, L"皮肤悬浮状态栏");
+  p.Combo(6038, {L"使用皮肤自带状态栏", L"隐藏状态栏"});
+  SendMessageW(p.H(6038), CB_SETCURSEL, settings.show_skin_status ? 0 : 1, 0);
   p.RefreshSkins();
   p.Label(6130, L"工作台默认宽度（520–1100）");
   p.Label(6131, L"长按发送全部（500–3000 ms）");
@@ -698,6 +701,7 @@ void ParitySettings::Layout(ui::SettingsPage page, int subpage,
       put(6136, 16, 342, 104, 24);
       put(6036, 124, 337, w - 286, 180);
       put(6037, w - 150, 337, 134, 29);
+      row(6038, 6138, 382, true);
     }
   } else if (page == ui::SettingsPage::kBuffer && subpage == 0)
     row(6031, 6131, 270);
@@ -1036,6 +1040,7 @@ bool ParitySettings::Read(Settings *settings, std::string *error) {
     settings->follow_system_theme =
         SendMessageW(p.H(6032), CB_GETCURSEL, 0, 0) == 1;
     settings->candidate_skin = p.config.candidate_skin;
+    settings->show_skin_status = SendMessageW(p.H(6038), CB_GETCURSEL, 0, 0) == 0;
     settings->candidate_width = Number(p.H(6033));
     settings->candidate_height = Number(p.H(6034));
     settings->candidate_label_size = Number(p.H(6035));

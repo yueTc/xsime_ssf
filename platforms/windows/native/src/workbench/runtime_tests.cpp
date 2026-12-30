@@ -14,6 +14,35 @@ void Check(bool ok, const char* reason) {
     std::exit(1);
   }
 }
+void TestStatusModes() {
+  auto peer = GetCurrentProcessId() + 1;
+  workbench::Runtime runtime({}, {}, [] { return GetTickCount64(); }, [&] { return peer; });
+  int writes = 0;
+  using engine::ModeButton;
+  auto target = runtime.Register(peer, 88, 234, [&](ModeButton button, engine::InputModes* modes) {
+    if (button != ModeButton::none) ++writes;
+    modes->full = button == ModeButton::width;
+    return true;
+  });
+  engine::InputModes modes;
+  Check(!runtime.StatusTarget(), "status hidden without focus");
+  runtime.Focus(target);
+  Check(runtime.StatusTarget() == target && runtime.StatusModes(target, ModeButton::width, &modes) &&
+        modes.full && modes.Alternate(ModeButton::script), "focused status reads full width and simplified");
+  Check(runtime.StatusModes(target, ModeButton::language, &modes), "notify focused TSF client");
+  auto event = runtime.Control({{"op", "wait"}, {"session", 88}}, peer);
+  if (event.value("kind", "") == "capture")
+    event = runtime.Control({{"op", "wait"}, {"session", 88}}, peer);
+  Check(event.value("kind", "") == "skin_ascii" && event.value("context", 0) == 234,
+        "language switch scoped to current context");
+  ++peer;
+  Check(!runtime.StatusTarget() && !runtime.StatusModes(target, ModeButton::script, &modes),
+        "ignore clicks after foreground change");
+  --peer;
+  runtime.Remove(target);
+  Check(!runtime.StatusModes(target, ModeButton::width, &modes) && writes == 2,
+        "retired sessions cannot change modes");
+}
 void TestTargets() {
   workbench::Runtime runtime;
   const auto peer = GetCurrentProcessId() + 1;
@@ -1854,6 +1883,7 @@ int main() {
     Check(workbench::OfficialPluginStore{}.SaveBufferSelection("", nullptr), "isolate remembered selection between fixtures");
     test();
   };
+  run(TestStatusModes);
   run(TestTargets);
   run(TestPeripheralLease);
   run(TestPeripheralImagePasteTicket);

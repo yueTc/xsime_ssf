@@ -274,8 +274,17 @@ size of 16 the skin supplies the size. Other size settings take precedence.
 Backgrounds can stretch or tile between fixed edges or keep a fixed height.
 If the selected size cannot fit a fixed background, XSIME uses its regular
 candidate window.
-The expanded matrix keeps the native theme. Status bars, mobile layouts
-and protected Skin V3 containers are outside this importer.
+The expanded matrix keeps the native theme.
+
+If the skin includes a supported StatusBar, a floating panel follows the
+foreground input session. Drag it to remember its position, or hide it via
+**外观 → 主题 → 皮肤悬浮状态栏**. Reimport skins from earlier builds to
+populate the optional status cache. When idle, available icons can switch
+Chinese/English, full/half width, traditional/simplified and punctuation
+for the active session. The input schema determines which options take effect.
+The importer displays the first custom decoration and its hover image.
+Custom actions, scheme switching, mobile layouts and protected Skin V3
+containers are unsupported.
 
 The Broker stores decoded frames under `%LOCALAPPDATA%\RIMES\candidate-skins`.
 Hosts that cannot read this cache fall back to the native appearance.

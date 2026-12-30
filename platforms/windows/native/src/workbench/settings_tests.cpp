@@ -1,5 +1,6 @@
 #include "provider.hpp"
 #include "ssf_import.hpp"
+#include "skin_bar.hpp"
 #include "../ui/candidate_skin.hpp"
 #include <miniz.h>
 #include "buffer_hotkey.hpp"
@@ -97,6 +98,9 @@ void TestSsf(const std::filesystem::path& root) {
     ini += std::wstring(section) + L"\r\nlayout_horizontal=1,5,6\r\n"
         L"layout_vertical=2,2,2\r\npinyin_marge=3,5,1,2\r\nzhongwen_marge=2,2,1,2\r\n";
   }
+  ini += L"[StatusBar]\r\npic=panel.gif\r\ncn_en_display=1\r\ncn_en_pos=0,0\r\n"
+         L"cn_en=panel.png,panel.png\r\ncustom0_display=1\r\ncustom0_pos=0,0\r\n"
+         L"custom0=panel.png\r\ncustom0_hover=panel.png\r\n";
   mz_zip_archive zip{};
   void* archive = nullptr;
   std::size_t size = 0;
@@ -112,6 +116,18 @@ void TestSsf(const std::filesystem::path& root) {
   mz_free(archive);
   const auto id = ImportSsf(path);
   Check(skin::ValidId(id) && id == ImportSsf(path), "same content has a stable id");
+  const auto bar = SkinBar::Load(id);
+  using rimes::windows::engine::ModeButton;
+  Check(bar && bar->panel.count == 2 && bar->images.size() == 4 &&
+        bar->Hit(5, 5, {}) == ModeButton::language && bar->Hit(-1, 5, {}) == ModeButton::none,
+        "status hit testing prioritizes visible switches over decoration");
+  std::vector<std::uint32_t> rendered(32 * 32);
+  bar->Draw(rendered.data(), 32, 32, 1, {}, ModeButton::decoration);
+  Check(rendered.front() == 0xffff3f3fU && rendered.front() == rendered.back(),
+        "composite translucent status layers over the animated panel at 200%");
+  auto broken = skin::Path(id);
+  std::filesystem::resize_file(broken.replace_extension(L".xsb"), 4);
+  Check(!SkinBar::Load(id), "ignore a truncated optional status cache");
   for (bool vertical : {false, true}) {
     auto loaded = skin::Load(id, vertical);
     Check(loaded && loaded->header.normal == 0x123456 &&
@@ -209,10 +225,11 @@ int main() {
     settings.candidate_skin = "../bad";
     Check(!SaveSettings(settings, nullptr), "reject path as a skin id");
     settings.candidate_skin = std::string(64, 'a');
+    settings.show_skin_status = false;
     Check(SaveSettings(settings, nullptr), "save candidate options");
     Settings candidate_options;
     Check(LoadSettings(&candidate_options, nullptr) && candidate_options.candidate_count == 5 &&
-          candidate_options.candidate_skin == settings.candidate_skin &&
+          candidate_options.candidate_skin == settings.candidate_skin && !candidate_options.show_skin_status &&
           candidate_options.vertical_candidates, "candidate options persist");
     settings.candidate_skin.clear();
     for (unsigned invalid : {0U, 10U}) {

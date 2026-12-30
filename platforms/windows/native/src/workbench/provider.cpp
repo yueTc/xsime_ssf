@@ -345,6 +345,8 @@ bool LoadSettings(Settings* value, std::string* error) {
     candidate.font_size = j.value("font_size", 16U);
     candidate.candidate_count = j.value("candidate_count", 9U);
     candidate.vertical_candidates = j.value("vertical_candidates", false);
+    if (j.contains("show_skin_status") && j["show_skin_status"].is_boolean())
+      candidate.show_skin_status = j["show_skin_status"].get<bool>();
     if (j.contains("candidate_skin") && j["candidate_skin"].is_string()) {
       const auto id = j["candidate_skin"].get<std::string>();
       if (skin::ValidId(id)) candidate.candidate_skin = id;
@@ -460,6 +462,7 @@ bool SaveSettings(const Settings& value, std::string* error) {
               {"vertical_candidates", value.vertical_candidates},
               {"theme", value.theme},
               {"candidate_skin", value.candidate_skin},
+              {"show_skin_status", value.show_skin_status},
               {"hotkey_modifiers", value.hotkey_modifiers},
               {"hotkey_key", value.hotkey_key},
               {"send_modifiers", value.send_modifiers},

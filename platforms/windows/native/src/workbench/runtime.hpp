@@ -12,6 +12,7 @@
 
 #include "../core/control.hpp"
 #include "../engine/rime_snapshot.hpp"
+#include "../engine/input_modes.hpp"
 #include "model.hpp"
 #include "buffer_placement.hpp"
 #include "provider.hpp"
@@ -52,8 +53,11 @@ class Runtime {
     DWORD process = 0; GetWindowThreadProcessId(GetForegroundWindow(), &process); return process;
   }
   ~Runtime();
+  using ModeHandler = std::function<bool(engine::ModeButton, engine::InputModes*)>;
   Target Register(std::uint32_t process, std::uint64_t session,
-                  std::uint64_t context);
+                  std::uint64_t context, ModeHandler modes = {});
+  Target StatusTarget();
+  bool StatusModes(Target target, engine::ModeButton button, engine::InputModes* modes);
   void Remove(Target target);
   void Focus(Target target);
   bool Capturing(Target target);
@@ -172,6 +176,7 @@ class Runtime {
   struct Entry {
     Target target;
     std::deque<core::Json> events;
+    ModeHandler modes;
   };
   std::mutex mutex_;
   std::condition_variable event_, api_event_;

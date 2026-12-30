@@ -344,7 +344,10 @@ ClientAction BrokerConnection::HandleOpenSession(const core::Frame& request,
                               nullptr, config.candidate_count, config.InputOptionsFor(config.schema)))
         throw std::runtime_error("Schema unavailable");
       if (runtime_) state.target =
-          runtime_->Register(peer_process_, session_id, open.context_id);
+          runtime_->Register(peer_process_, session_id, open.context_id,
+              [rime = engine_, engine_session](engine::ModeButton button, engine::InputModes* modes) {
+                return rime->StatusModes(engine_session, button, modes);
+              });
       if (pending_chord_ && config.schema == "my_combo" && config.chord_enabled) {
         state.chord_profile = workbench::ChordProfile::Parse(config.chord_profile.is_null() ? workbench::BuiltinChordProfile() : config.chord_profile);
         state.chord_interval_ms = config.chord_interval_ms;

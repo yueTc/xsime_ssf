@@ -1,4 +1,5 @@
 #include "ssf_import.hpp"
+#include "skin_bar.hpp"
 #include "../ui/candidate_skin.hpp"
 #include "../ui/icons.hpp"
 
@@ -139,6 +140,59 @@ Bytes Decode(const Bytes& image, skin::Panel& panel) {
   return pixels;
 }
 
+Bytes Picture(Archive& archive, const std::wstring& name, skin::Panel& panel) {
+  std::string entry;
+  for (wchar_t c : name) {
+    Require(c < 128);
+    entry += static_cast<char>(c);
+  }
+  return Decode(archive.Read(entry, 4 * 1024 * 1024), panel);
+}
+
+std::optional<SkinBar> ReadBar(Archive& archive, const Ini& ini) {
+  using engine::ModeButton;
+  if (!ini.fields.contains(L"StatusBar.pic")) return {};
+  SkinBar bar;
+  const auto data = Picture(archive, ini.Get(L"StatusBar.pic"), bar.panel);
+  Require(bar.panel.width <= 768 && bar.panel.height <= 768);
+  bar.frames.resize(data.size() / 4);
+  std::memcpy(bar.frames.data(), data.data(), data.size());
+  int budget = 8 * 1024 * 1024 - bar.panel.Bytes() / 4;
+  const auto add = [&](const std::wstring& base, ModeButton button) {
+    const auto key = L"StatusBar." + base;
+    const auto enabled = ini.fields.find(key + L"_display");
+    if (enabled == ini.fields.end() || enabled->second != L"1") return;
+    const auto position = ini.List(key + L"_pos", 2);
+    for (unsigned hover : {0U, 1U}) {
+      const auto field = ini.fields.find(key + (hover ? L"_hover" : L""));
+      if (field == ini.fields.end()) continue;
+      std::wistringstream list(field->second);
+      for (unsigned index = 0; index < (button == ModeButton::decoration ? 1U : 2U); ++index) {
+        std::wstring name;
+        if (!std::getline(list, name, L',')) break;
+        skin::Panel dimensions{};
+        const auto pixels = Picture(archive, Trim(name), dimensions);
+        Require(dimensions.count == 1 && dimensions.Area() <= budget &&
+                dimensions.width + position[0] <= bar.panel.width &&
+                dimensions.height + position[1] <= bar.panel.height);
+        budget -= dimensions.Area();
+        BarImage image{position[0], position[1], dimensions.width, dimensions.height,
+                       button, index + 2 * hover, {}};
+        image.pixels.resize(pixels.size() / 4);
+        std::memcpy(image.pixels.data(), pixels.data(), pixels.size());
+        bar.images.push_back(std::move(image));
+      }
+    }
+  };
+  add(L"cn_en", ModeButton::language);
+  add(L"quan_ban", ModeButton::width);
+  add(L"fan_jian", ModeButton::script);
+  add(L"biaodian", ModeButton::punctuation);
+  // Only the visual layer is imported. Never execute custom commands or links.
+  add(L"custom0", ModeButton::decoration);
+  return bar;
+}
+
 std::string Digest(Bytes& bytes) {
   BYTE hash[32]{};
   Require(BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, bytes.data(),
@@ -200,13 +254,7 @@ std::string ImportSsf(const std::filesystem::path& file) {
     style.y[i] = static_cast<skin::Mode>(y[0]);
     Require(style.Valid());
     panel.stretch = {y[1], y[2], x[1], x[2]};
-    const auto pic = ini.Get(prefix + L"pic");
-    std::string entry;
-    for (wchar_t c : pic) {
-      Require(c < 128);
-      entry += static_cast<char>(c);
-    }
-    pixels[i] = Decode(archive.Read(entry, 4 * 1024 * 1024), panel);
+    pixels[i] = Picture(archive, ini.Get(prefix + L"pic"), panel);
   }
   Require(header.Valid());
   const auto id = Digest(bytes);
@@ -230,6 +278,17 @@ std::string ImportSsf(const std::filesystem::path& file) {
     DeleteFileW(temporary.c_str());
     throw;
   }
+  // Optional artwork cannot invalidate a usable candidate skin. The
+  // content-addressed sidecar also lets earlier imports be upgraded in place.
+  auto status_path = target;
+  status_path.replace_extension(L".xsb");
+  try {
+    if (const auto status = ReadBar(archive, ini)) {
+      status->Save(temporary);
+      Require(MoveFileExW(temporary.c_str(), status_path.c_str(),
+                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE);
+    }
+  } catch (...) { DeleteFileW(temporary.c_str()); }
   return id;
 }
 }  // namespace rimes::windows::workbench
