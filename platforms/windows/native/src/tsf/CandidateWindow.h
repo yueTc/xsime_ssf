@@ -82,7 +82,9 @@ class CandidateWindow {
     if (snapshot_.visible) LayoutAndShow(snapshot_);
   }
   ui::CandidateStripMetrics Metrics() const {
-    auto metrics = ui::MakeCandidateMetrics(font_size_);
+    // At the default setting the package determines the type size.
+    auto metrics = ui::MakeCandidateMetrics(ActivePanel() && font_size_ == 16 && skin_->style.size
+                                              ? skin_->style.size : font_size_);
     metrics.max_strip_width_dip = static_cast<int>(max_width_);
     metrics.strip_height_dip = (std::max)(metrics.strip_height_dip, static_cast<int>(strip_height_));
     metrics.label_font_dip = static_cast<int>(label_size_); return metrics;

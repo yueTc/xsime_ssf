@@ -269,7 +269,11 @@ and choose a local `.ssf` file. Select **跟随内置主题** to restore the reg
 candidate window. The picker deduplicates identical packages by content.
 The importer accepts ZIP packages with a UTF-16LE `skin.ini` and both
 `Scheme_H1` and `Scheme_V1` PNG or GIF backgrounds. It uses the skin's
-text colors and margins with XSIME's candidate sizing and navigation.
+text colors, margins and installed font families. At the default candidate
+size of 16 the skin supplies the size. Other size settings take precedence.
+Backgrounds can stretch or tile between fixed edges or keep a fixed height.
+If the selected size cannot fit a fixed background, XSIME uses its regular
+candidate window.
 The expanded matrix keeps the native theme. Status bars, mobile layouts
 and protected Skin V3 containers are outside this importer.
 

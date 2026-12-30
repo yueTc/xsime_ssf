@@ -66,8 +66,26 @@ inline std::filesystem::path Path(const std::string& id) {
   if (!ValidId(id)) throw std::runtime_error("Invalid skin id");
   return Directory() / (id + ".xss");
 }
+// Optional trailer after both pixel arrays. Early XSS1 caches have no
+// trailer and continue to use the user's existing fonts and stretch rules.
+enum class Mode : unsigned { stretch, tile, fixed };
+struct Style {
+  wchar_t chinese[LF_FACESIZE]{}, latin[LF_FACESIZE]{};
+  unsigned size = 0;
+  Mode x[2]{}, y[2]{};
+  bool Valid() const {
+    if (chinese[LF_FACESIZE - 1] || latin[LF_FACESIZE - 1] ||
+        (size && (size < 10 || size > 40))) return false;
+    for (int i : {0, 1})
+      if (x[i] > Mode::tile || y[i] > Mode::fixed) return false;
+    return true;
+  }
+};
+static_assert(sizeof(Style) == 148);
+
 struct Loaded {
   Header header;
+  Style style;
   std::vector<std::uint32_t> pixels;
 };
 
@@ -75,13 +93,17 @@ inline std::optional<Loaded> Load(const std::string& id, bool vertical) noexcept
   try {
     if (!ValidId(id)) return {};
     std::ifstream file(Path(id), std::ios::binary | std::ios::ate);
-    const auto size = file.tellg();
+    const auto size = static_cast<std::streamoff>(file.tellg());
     Loaded result;
     auto& h = result.header;
-    if (!file.seekg(0).read(reinterpret_cast<char*>(&h), sizeof(h)) || !h.Valid() ||
-        size != std::streampos(static_cast<std::streamoff>(sizeof(h)) +
-                               h.panels[0].Bytes() + h.panels[1].Bytes())) return {};
-    if (vertical) file.seekg(h.panels[0].Bytes(), std::ios::cur);
+    if (!file.seekg(0).read(reinterpret_cast<char*>(&h), sizeof(h)) || !h.Valid()) return {};
+    const auto end = static_cast<std::streamoff>(sizeof(h)) + h.panels[0].Bytes() + h.panels[1].Bytes();
+    if (size != end) {
+      if (size != end + static_cast<std::streamoff>(sizeof(Style)) ||
+          !file.seekg(end).read(reinterpret_cast<char*>(&result.style), sizeof(Style)) ||
+          !result.style.Valid()) return {};
+    }
+    file.seekg(static_cast<std::streamoff>(sizeof(h)) + (vertical ? h.panels[0].Bytes() : 0));
     const auto bytes = h.panels[vertical ? 1 : 0].Bytes();
     result.pixels.resize(static_cast<std::size_t>(bytes) / 4);
     if (file.read(reinterpret_cast<char*>(result.pixels.data()), bytes)) return result;

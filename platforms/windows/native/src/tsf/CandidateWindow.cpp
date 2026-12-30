@@ -15,25 +15,12 @@ namespace {
 
 constexpr UINT_PTR kSkinTimer = 1;
 
-// Map the three segments independently so corners and decorations keep
-// their original dimensions while the centre absorbs changes in text size.
-std::vector<int> SkinAxis(int source, int target, int leading, int trailing, unsigned dpi) {
-  const int start = ui::ScaleDip(leading, dpi);
-  const int end = (std::max)(start + 1, target - ui::ScaleDip(trailing, dpi));
-  std::vector<int> map(static_cast<std::size_t>(target));
-  for (int i = 0; i < target; ++i) {
-    if (i < start) map[i] = i * leading / start;
-    else if (i >= end) map[i] = source - trailing + (i - end) * trailing / (target - end);
-    else map[i] = leading + (i - start) * (source - leading - trailing) / (end - start);
-  }
-  return map;
-}
-
 void DrawSkin(std::uint32_t* dst, int width, int height, unsigned dpi,
-              const skin::Panel& panel, const std::uint32_t* src) {
+              const skin::Panel& panel, skin::Mode x_mode, skin::Mode y_mode,
+              const std::uint32_t* src) {
   const auto& s = panel.stretch;
-  const auto xs = SkinAxis(panel.width, width, s.left, s.right, dpi);
-  const auto ys = SkinAxis(panel.height, height, s.top, s.bottom, dpi);
+  const auto xs = SkinAxis(panel.width, width, s.left, s.right, dpi, x_mode);
+  const auto ys = SkinAxis(panel.height, height, s.top, s.bottom, dpi, y_mode);
   for (int y : ys) {
     const auto* row = src + y * panel.width;
     for (int x : xs) *dst++ = row[x];
@@ -83,11 +70,11 @@ ScreenRect WorkAreaFromCaret(const RECT& caret) noexcept {
   return {work.left, work.top, work.right, work.bottom};
 }
 
-HFONT MakeFont(int height_px, int weight, bool mono) {
+HFONT MakeFont(int height_px, int weight, const wchar_t* face = nullptr) {
   return CreateFontW(-height_px, 0, 0, 0, weight, FALSE, FALSE, FALSE,
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                     mono ? L"Consolas" : L"Microsoft YaHei UI");
+                     face && *face ? face : L"Microsoft YaHei UI");
 }
 
 int MeasureText(HDC dc, HFONT font, const std::wstring& text) {
@@ -276,7 +263,6 @@ void CandidateWindow::LayoutAndShow(
   pressed_index_ = hover_index_ = -1;
   if (window_ && GetCapture() == window_) ReleaseCapture();
   const unsigned int dpi = WindowDpi(window_);
-  const auto metrics = Metrics();
   const ScreenRect work = WorkAreaFromCaret(snapshot.caret_rect);
   const float dip_per_pixel = 96.f / static_cast<float>(dpi);
   float available_dip = static_cast<float>(work.width()) * dip_per_pixel;
@@ -284,9 +270,20 @@ void CandidateWindow::LayoutAndShow(
       (std::max)(work.top, snapshot.caret_rect.top))) * dip_per_pixel;
   // Expanded matrices have their own geometry and always use the native palette.
   const bool was_skinned = use_skin_;
-  use_skin_ = skin_ && snapshot.matrix_rows.empty() && skin_layout_.Prepare(
-      skin_->header.panels[vertical_ ? 1 : 0], metrics.candidate_font_dip,
-      available_dip, static_cast<float>(work.height()) * dip_per_pixel);
+  use_skin_ = skin_ && snapshot.matrix_rows.empty();
+  if (const auto* panel = ActivePanel()) {
+    const auto requested = Metrics();
+    use_skin_ = skin_layout_.Prepare(*panel, requested.candidate_font_dip,
+        available_dip, static_cast<float>(work.height()) * dip_per_pixel);
+    if (use_skin_ && skin_->style.y[vertical_ ? 1 : 0] == skin::Mode::fixed) {
+      const float space = skin_layout_.RowSpace(*panel);
+      // Fall back if a user-selected large font cannot fit a fixed illustration.
+      use_skin_ = space >= static_cast<float>(requested.strip_height_dip);
+      if (use_skin_) height_dip = (std::min)(height_dip, static_cast<float>(panel->height));
+    }
+  }
+  const auto metrics = Metrics();
+  const auto* style = use_skin_ ? &skin_->style : nullptr;
   if (use_skin_) {
     available_dip -= skin_layout_.left + skin_layout_.right;
     height_dip = (std::max)(static_cast<float>(metrics.strip_height_dip),
@@ -297,9 +294,9 @@ void CandidateWindow::LayoutAndShow(
   const int cand_px = ui::ScaleDip(metrics.candidate_font_dip, dpi);
   const int label_px = ui::ScaleDip(metrics.label_font_dip, dpi);
   const int ann_px = ui::ScaleDip(metrics.annotation_font_dip, dpi);
-  HFONT cand_bold = MakeFont(cand_px, FW_SEMIBOLD, false);
-  HFONT label_font = MakeFont(label_px, FW_SEMIBOLD, false);
-  HFONT ann_font = MakeFont(ann_px, FW_NORMAL, false);
+  HFONT cand_bold = MakeFont(cand_px, FW_SEMIBOLD, style ? style->chinese : nullptr);
+  HFONT label_font = MakeFont(label_px, FW_SEMIBOLD, style ? style->latin : nullptr);
+  HFONT ann_font = MakeFont(ann_px, FW_NORMAL, style ? style->chinese : nullptr);
 
   std::vector<ui::CandidateStripItem> items;
   items.reserve(snapshot.items.size());
@@ -418,6 +415,7 @@ void CandidateWindow::Paint(HDC) const {
   const auto& palette = ui::Palette(theme_);
   const auto* panel = ActivePanel();
   const auto* colors = panel ? &skin_->header : nullptr;
+  const auto* style = panel ? &skin_->style : nullptr;
   const auto metrics = Metrics();
 
   ui::LayeredFrame frame;
@@ -426,6 +424,7 @@ void CandidateWindow::Paint(HDC) const {
   std::vector<std::uint32_t> background;
   if (panel) {
     DrawSkin(frame.pixels(), client.right, client.bottom, dpi, *panel,
+             style->x[vertical_ ? 1 : 0], style->y[vertical_ ? 1 : 0],
              skin_->pixels.data() + skin_frame_ * panel->Area());
     background.assign(frame.pixels(), frame.pixels() + client.right * client.bottom);
   } else {
@@ -456,19 +455,21 @@ void CandidateWindow::Paint(HDC) const {
   const int cand_px = ui::ScaleDip(metrics.candidate_font_dip, dpi);
   const int label_px = ui::ScaleDip(metrics.label_font_dip, dpi);
   const int ann_px = ui::ScaleDip(metrics.annotation_font_dip, dpi);
-  HFONT label_font = MakeFont(label_px, FW_SEMIBOLD, false);
-  HFONT cand_font = MakeFont(cand_px, FW_NORMAL, false);
-  HFONT cand_bold = MakeFont(cand_px, FW_SEMIBOLD, false);
-  HFONT ann_font = MakeFont(ann_px, FW_NORMAL, false);
+  HFONT label_font = MakeFont(label_px, FW_SEMIBOLD, style ? style->latin : nullptr);
+  HFONT cand_font = MakeFont(cand_px, FW_NORMAL, style ? style->chinese : nullptr);
+  HFONT cand_bold = MakeFont(cand_px, FW_SEMIBOLD, style ? style->chinese : nullptr);
+  HFONT ann_font = MakeFont(ann_px, FW_NORMAL, style ? style->chinese : nullptr);
 
   if (colors && !snapshot_.composition.empty()) {
     RECT preedit = to_px(skin_layout_.preedit);
     SetBkMode(mem, TRANSPARENT);
     SetTextColor(mem, colors->pinyin);
-    const auto old = SelectObject(mem, cand_font);
+    const auto preedit_font = MakeFont(cand_px, FW_NORMAL, style->latin);
+    const auto old = SelectObject(mem, preedit_font);
     DrawTextW(mem, snapshot_.composition.c_str(), -1, &preedit,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     SelectObject(mem, old);
+    if (preedit_font) DeleteObject(preedit_font);
   }
 
   for (std::size_t i = 0; i < snapshot_.items.size() && i < hit_pills_.size();
@@ -542,7 +543,7 @@ void CandidateWindow::Paint(HDC) const {
     }
   }
 
-  HFONT separator_font = MakeFont(label_px, FW_NORMAL, false);
+  HFONT separator_font = MakeFont(label_px, FW_NORMAL, style ? style->latin : nullptr);
   HFONT previous_separator = static_cast<HFONT>(SelectObject(mem, separator_font));
   SetTextColor(mem, colors ? colors->normal : ui::ToColorRef(palette.border_strong));
   for (std::size_t i = 1; i < hit_pills_.size(); ++i) {
@@ -559,7 +560,7 @@ void CandidateWindow::Paint(HDC) const {
   // Standard text chevrons keep the pager crisp at the host's DPI; these are
   // font glyphs, not hand-drawn icon paths or externally loaded resources.
   if (compact_.previous.width() > 0) {
-    HFONT pager_font = MakeFont(ui::ScaleDip(20, dpi), FW_NORMAL, false);
+    HFONT pager_font = MakeFont(ui::ScaleDip(20, dpi), FW_NORMAL);
     const auto previous = SelectObject(mem, pager_font);
     for (int direction : {-1, 1}) {
       RECT box = to_px(direction < 0 ? compact_.previous : compact_.next);

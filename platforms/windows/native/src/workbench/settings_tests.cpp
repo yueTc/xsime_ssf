@@ -91,10 +91,11 @@ void TestSsf(const std::filesystem::path& root) {
       24,53,96,212,128,81,3,26,134,137,1,0,232,38,127,16,202,150,237,84,0,0,0,
       0,73,69,78,68,174,66,96,130};
   std::wstring ini = L"\ufeff[General]\r\nskin_name=样例\r\n[Display]\r\n"
+                     L"font_ch=微软雅黑\r\nfont_en=Arial\r\nfont_size=24\r\n"
                      L"zhongwen_color=0x123456\r\nzhongwen_first_color=0x45\r\npinyin_color=0x7689\r\n";
   for (auto section : {L"[Scheme_H1]\r\npic=panel.gif", L"[Scheme_V1]\r\npic=panel.png"}) {
-    ini += std::wstring(section) + L"\r\nlayout_horizontal=0,5,6\r\n"
-        L"layout_vertical=0,2,2\r\npinyin_marge=3,5,1,2\r\nzhongwen_marge=2,2,1,2\r\n";
+    ini += std::wstring(section) + L"\r\nlayout_horizontal=1,5,6\r\n"
+        L"layout_vertical=2,2,2\r\npinyin_marge=3,5,1,2\r\nzhongwen_marge=2,2,1,2\r\n";
   }
   mz_zip_archive zip{};
   void* archive = nullptr;
@@ -116,6 +117,11 @@ void TestSsf(const std::filesystem::path& root) {
     Check(loaded && loaded->header.normal == 0x123456 &&
           std::wstring(loaded->header.name) == L"样例", "decode UTF-16 SSF and colors");
     const auto& panel = loaded->header.panels[vertical ? 1 : 0];
+    Check(loaded->style.size == 24 && std::wstring(loaded->style.chinese) == L"微软雅黑" &&
+          std::wstring(loaded->style.latin) == L"Arial" &&
+          loaded->style.x[vertical ? 1 : 0] == skin::Mode::tile &&
+          loaded->style.y[vertical ? 1 : 0] == skin::Mode::fixed,
+          "skin fonts, size and axis modes survive import");
     if (vertical) {
       Check(panel.count == 1 && loaded->pixels.size() == 256 && loaded->pixels[0] == 0x80800000U,
             "decode PNG into premultiplied BGRA");
@@ -131,6 +137,9 @@ void TestSsf(const std::filesystem::path& root) {
     rejected = std::string(e.what()).find("Skin V3") != std::string::npos;
   }
   Check(rejected && skin::Load(id, false), "protected SSF leaves installed cache intact");
+  std::filesystem::resize_file(skin::Path(id), std::filesystem::file_size(skin::Path(id)) - sizeof(skin::Style));
+  const auto old = skin::Load(id, false);
+  Check(old && !old->style.size && old->style.y[0] == skin::Mode::stretch, "read original XSS1 cache");
   std::filesystem::resize_file(skin::Path(id), sizeof(skin::Header) + 1);
   Check(!skin::Load(id, false) && !skin::Load("../other", true), "ignore truncated cache and paths");
 }

@@ -4,6 +4,25 @@
 
 namespace rimes::windows::tsf {
 
+// Source pixel for a destination coordinate along a single axis. The
+// fixed case scales only for the monitor DPI. The layout keeps its DIP size.
+inline std::vector<int> SkinAxis(int source, int target, int leading, int trailing,
+                                 unsigned dpi, skin::Mode mode) {
+  const int start = ui::ScaleDip(leading, dpi);
+  const int end = (std::max)(start + 1, target - ui::ScaleDip(trailing, dpi));
+  const int middle = source - leading - trailing;
+  const int period = (std::max)(1, ui::ScaleDip(middle, dpi));
+  std::vector<int> map(static_cast<std::size_t>(target));
+  for (int i = 0; i < target; ++i) {
+    if (mode == skin::Mode::fixed) map[i] = i * source / target;
+    else if (i < start) map[i] = i * leading / start;
+    else if (i >= end) map[i] = source - trailing + (i - end) * trailing / (target - end);
+    else if (mode == skin::Mode::tile) map[i] = leading + ((i - start) % period) * middle / period;
+    else map[i] = leading + (i - start) * middle / (end - start);
+  }
+  return map;
+}
+
 // Keep decorations outside the measured text and hit rectangles. A small
 // work area must never lose candidates to a large illustration.
 struct SkinLayout {
@@ -21,6 +40,10 @@ struct SkinLayout {
     return width >= (std::max)({static_cast<float>(panel.width), left + right + 180.f,
                                static_cast<float>(panel.preedit.left + panel.preedit.right + 64)}) &&
            height >= (std::max)(static_cast<float>(panel.height), top + bottom + 80.f);
+  }
+
+  float RowSpace(const skin::Panel& panel) const {
+    return static_cast<float>(panel.height) - top - bottom;
   }
 
   void Apply(const skin::Panel& panel, ui::CandidateStripLayout& strip,

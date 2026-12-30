@@ -166,6 +166,20 @@ std::string ImportSsf(const std::filesystem::path& file) {
           archive.zip.m_total_files <= 512);
   const Ini ini(archive.Read("skin.ini", 128 * 1024));
   skin::Header header;
+  skin::Style style;
+  const auto face = [&](const wchar_t* key, wchar_t* target) {
+    const auto it = ini.fields.find(key);
+    if (it == ini.fields.end()) return;
+    const auto& value = it->second;
+    if (value.empty() || value.size() >= LF_FACESIZE || value.front() == L'@' ||
+        value.find_first_of(L"/\\:") != value.npos ||
+        std::any_of(value.begin(), value.end(), [](wchar_t c) { return c < 32; })) return;
+    std::copy(value.begin(), value.end(), target);
+  };
+  face(L"Display.font_ch", style.chinese);
+  face(L"Display.font_en", style.latin);
+  if (ini.fields.contains(L"Display.font_size"))
+    style.size = static_cast<unsigned>(std::clamp(ini.List(L"Display.font_size", 1).front(), 10, 40));
   auto name = ini.Get(L"General.skin_name");
   if (name.empty() || name == L"new") name = file.stem().wstring();
   std::copy_n(name.data(), (std::min)(name.size(), std::size_t{79}), header.name);
@@ -182,6 +196,9 @@ std::string ImportSsf(const std::filesystem::path& file) {
     panel.candidates = ini.Margins(prefix + L"zhongwen_marge");
     const auto x = ini.List(prefix + L"layout_horizontal", 3);
     const auto y = ini.List(prefix + L"layout_vertical", 3);
+    style.x[i] = static_cast<skin::Mode>(x[0]);
+    style.y[i] = static_cast<skin::Mode>(y[0]);
+    Require(style.Valid());
     panel.stretch = {y[1], y[2], x[1], x[2]};
     const auto pic = ini.Get(prefix + L"pic");
     std::string entry;
@@ -205,6 +222,7 @@ std::string ImportSsf(const std::filesystem::path& file) {
     out.write(reinterpret_cast<const char*>(&header), sizeof(header));
     for (const auto& data : pixels)
       out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    out.write(reinterpret_cast<const char*>(&style), sizeof(style));
     out.close();
     Require(out.good() && MoveFileExW(temporary.c_str(), target.c_str(),
                                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));

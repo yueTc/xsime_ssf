@@ -37,6 +37,15 @@ void Check(bool condition, const char* message) {
 }
 
 void TestSkinLayout() {
+  const auto tiled = SkinAxis(6, 10, 2, 2, 96, skin::Mode::tile);
+  Check(tiled == std::vector<int>{0, 1, 2, 3, 2, 3, 2, 3, 4, 5},
+        "tile repeats only the centre");
+  const auto fixed = SkinAxis(98, 147, 33, 11, 144, skin::Mode::fixed);
+  Check(fixed.front() == 0 && fixed[75] == 50 && fixed.back() == 97,
+        "fixed axis scales only for DPI");
+  const auto stretch = SkinAxis(467, 610, 196, 270, 96, skin::Mode::stretch);
+  Check(stretch[195] == 195 && stretch[339] == 196 && stretch[340] == 197 &&
+        stretch.back() == 466, "one-pixel centre leaves both illustrated edges intact");
   skin::Panel panel{};
   panel.width = 467;
   panel.height = 148;
@@ -45,6 +54,7 @@ void TestSkinLayout() {
   SkinLayout layout;
   Check(!layout.Prepare(panel, 16, 400, 600), "artwork must fit the monitor");
   Check(layout.Prepare(panel, 16, 900, 600), "regular monitor fits the skin");
+  Check(layout.RowSpace(panel) == 42, "fixed horizontal background fits the requested text");
   ui::CandidateCompactLayout compact;
   compact.next = {400, 2, 420, 30};
   ui::CandidateStripLayout strip;
