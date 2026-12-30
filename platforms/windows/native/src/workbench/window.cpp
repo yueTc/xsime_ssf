@@ -4,6 +4,7 @@
 #include "../core/product_brand.hpp"
 #include "rimes_version.hpp"
 #include "window.hpp"
+#include "skin_status_window.hpp"
 #include "account_service.hpp"
 #include "device_inbox.hpp"
 #include "phone_sending.hpp"
@@ -116,6 +117,10 @@ ui::BufferLayout WorkbenchLayout(const ui::BufferPaintState& paint, float width)
 struct Window {
   std::shared_ptr<ui::SmoothShapesSession> smooth_shapes = ui::AcquireSmoothShapes();
   Runtime& runtime;
+  SkinStatusWindow skin_status{[this](Target target, engine::ModeButton button, engine::InputModes* modes) {
+    return runtime.StatusModes(target, button, modes);
+  }};
+  ULONGLONG next_status_tick = 0;
   std::function<void()> stop, deploy;
   UiCommands* commands = nullptr;
   AccountService* account = nullptr;
@@ -1203,6 +1208,7 @@ void Window::Update() {
   mode = static_cast<ui::BufferMode>(state.value("mode", 0));
   UpdateTargetIcon(state.value("target_pid", 0U));
   const auto config = runtime.Configuration();
+  skin_status.Select(config.show_skin_status ? config.candidate_skin : "", config.revision);
   if (configured_width != config.buffer_width) {
     configured_width = config.buffer_width;
     RECT frame{}; GetWindowRect(window, &frame);
@@ -1440,6 +1446,10 @@ LRESULT CALLBACK Window::Procedure(HWND hwnd, UINT message, WPARAM wparam,
         self->UpdateBufferZOrder();
         return 0;
       case WM_TIMER:
+        if (self->skin_status.Enabled() && GetTickCount64() >= self->next_status_tick) {
+          self->next_status_tick = GetTickCount64() + 120;
+          self->skin_status.Tick(self->runtime.StatusTarget());
+        }
         if (self->peripherals && GetTickCount64() >= self->peripheral_tick) {
           self->peripheral_tick = GetTickCount64() + 100;
           self->peripherals->Tick();
@@ -1751,6 +1761,7 @@ LRESULT CALLBACK Window::Procedure(HWND hwnd, UINT message, WPARAM wparam,
         return 0;
       case WM_DESTROY:
         self->destroying = true;
+        self->skin_status.Hide();
         if (self->commands) self->commands->Attach(nullptr);
         self->notification.store(nullptr);
         self->runtime.SetNotify({});
@@ -1935,6 +1946,7 @@ void RunWindow(Runtime& runtime, const std::function<void()>& stop,
     SendMessageW(ui.tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
   }
   WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+  ui.skin_status.Select(config.show_skin_status ? config.candidate_skin : "", config.revision);
   SetTimer(window, 1, 25, nullptr);
   if (commands) commands->Attach(window);
   if (account) account->Observe([&ui] {

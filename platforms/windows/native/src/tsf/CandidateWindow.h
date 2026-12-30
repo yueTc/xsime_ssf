@@ -11,6 +11,7 @@
 
 #include "../ui/candidate_strip.hpp"
 #include "../ui/theme.hpp"
+#include "skin_layout.hpp"
 
 namespace rimes::windows::tsf {
 
@@ -66,9 +67,11 @@ class CandidateWindow {
     if (window_ && GetCapture() == window_) ReleaseCapture();
     if (snapshot_.visible) Update(snapshot_);
   }
+  void SetSkin(const std::string& id);
   void SetVertical(bool vertical) {
     if (vertical_ == vertical) return;
     vertical_ = vertical;
+    ReloadSkin();
     pressed_index_ = -1;
     if (window_ && GetCapture() == window_) ReleaseCapture();
     if (snapshot_.visible) Update(snapshot_);
@@ -79,10 +82,24 @@ class CandidateWindow {
     if (snapshot_.visible) LayoutAndShow(snapshot_);
   }
   ui::CandidateStripMetrics Metrics() const {
-    auto metrics = ui::MakeCandidateMetrics(font_size_);
+    // At the default setting the package determines the type size.
+    auto metrics = ui::MakeCandidateMetrics(ActivePanel() && font_size_ == 16 && skin_->style.size
+                                              ? skin_->style.size : font_size_);
     metrics.max_strip_width_dip = static_cast<int>(max_width_);
     metrics.strip_height_dip = (std::max)(metrics.strip_height_dip, static_cast<int>(strip_height_));
-    metrics.label_font_dip = static_cast<int>(label_size_); return metrics;
+    metrics.label_font_dip = static_cast<int>(label_size_);
+    if (ActivePanel()) {
+      // SSF margins already include the space around the text. Adding
+      // native pill padding again pushes glyphs onto the lower border.
+      const int font = metrics.candidate_font_dip;
+      const int extra = (std::max)(0, static_cast<int>(strip_height_) - 34);
+      metrics.strip_height_dip = font + (vertical_ ? 10 : 4) + extra;
+      metrics.pill_height_dip = metrics.strip_height_dip;
+      metrics.separator_width_dip = 0;
+      metrics.bar_horizontal_padding_dip = 0;
+      if (label_size_ == 10) metrics.label_font_dip = font * 3 / 4;
+    }
+    return metrics;
   }
   void SetTheme(ui::ThemeId theme) {
     if (theme_ == theme) return;
@@ -104,6 +121,13 @@ class CandidateWindow {
   static bool GetLastSnapshot(CandidateSnapshot* snapshot) noexcept;
 
  private:
+  void ReloadSkin();
+  const skin::Panel* ActivePanel() const noexcept;
+  std::string skin_id_;
+  std::optional<skin::Loaded> skin_;
+  SkinLayout skin_layout_;
+  bool use_skin_ = false;
+  int skin_frame_ = 0;
   std::shared_ptr<void> smooth_shapes_;
   bool EnsureWindow() noexcept;
   void LayoutAndShow(const CandidateSnapshot& snapshot);

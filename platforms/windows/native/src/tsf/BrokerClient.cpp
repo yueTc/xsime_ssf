@@ -1515,14 +1515,14 @@ class NamedPipeBrokerClient final : public BrokerClient {
             buffer_arrows_.store(message->value("enabled", false) && message->value("arrows", false));
           }
           if (kind == "buffer_arrows") buffer_arrows_.store(capturing_.load() && message->value("enabled", false));
-          if (kind == "capture" || kind == "deliver" || kind == "buffer_caret" || kind == "buffer_transition") {
+          if (kind == "capture" || kind == "deliver" || kind == "buffer_caret" || kind == "buffer_transition" || kind == "skin_ascii") {
             (*message)["connectionGeneration"] = generation;
             std::lock_guard lock(notification_mutex_);
             if (notifications_.size() >= 128) return;
             notifications_.push_back(std::move(*message));
           }
         }
-        if (kind == "capture" || kind == "deliver" || kind == "buffer_caret" || kind == "buffer_transition") {
+        if (kind == "capture" || kind == "deliver" || kind == "buffer_caret" || kind == "buffer_transition" || kind == "skin_ascii") {
           const auto window = notification_window_.load();
           if (window) PostMessageW(window, kBrokerNotification, 0, 0);
         } else if (kind == "disconnected")

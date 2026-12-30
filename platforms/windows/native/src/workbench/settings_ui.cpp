@@ -1311,7 +1311,7 @@ LRESULT CALLBACK SettingsUiHost::Procedure(HWND hwnd, UINT message,
         self->updating_controls_ = false;
         if (handled) {
           const auto id = LOWORD(wparam);
-          if ((HIWORD(wparam) == BN_CLICKED &&
+          if (id == 6036 || id == 6037 || (HIWORD(wparam) == BN_CLICKED &&
                (id == 6001 || id == 6002 || id == 6003 || id == 6013 || id == 6016 ||
                 id == 6024 || id == 6025 || id == 6041 || id == 6042 || id == 6050 || (id >= 6060 && id <= 6062))))
             self->QueueSave(true);
@@ -1326,7 +1326,7 @@ LRESULT CALLBACK SettingsUiHost::Procedure(HWND hwnd, UINT message,
       if (HIWORD(wparam) == EN_CHANGE || HIWORD(wparam) == CBN_EDITCHANGE ||
           HIWORD(wparam) == EN_KILLFOCUS || HIWORD(wparam) == CBN_SELCHANGE) {
         const auto id = LOWORD(wparam);
-        if (id < 5100 || (id >= 6004 && id <= 6015) || (id >= 6030 && id <= 6035) || id == 6063) {
+        if (id < 5100 || (id >= 6004 && id <= 6015) || (id >= 6030 && id <= 6035) || id == 6038 || id == 6063) {
           if (HIWORD(wparam) == EN_KILLFOCUS) {
             if (self->pending_save_) self->CommitSave();
           } else self->QueueSave(HIWORD(wparam) == CBN_SELCHANGE);

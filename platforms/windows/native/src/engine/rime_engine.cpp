@@ -438,6 +438,36 @@ class RimeEngine::Impl final {
     }
   }
 
+  bool StatusModes(SessionId session, ModeButton button, InputModes* modes) noexcept {
+    try {
+      std::unique_lock lock(mutex_, std::try_to_lock);
+      if (!lock || !healthy_ || !modes || !api_ || !api_->get_option ||
+          !sessions_.contains(session)) return false;
+      const auto on = [&](const char* key) { return api_->get_option(session, key) != 0; };
+      if (button != ModeButton::none) {
+        if (!api_->get_context || !api_->free_context || !api_->set_option) return false;
+        abi::Context context;
+        abi::InitializeVersionedStruct(&context);
+        if (!api_->get_context(session, &context)) return false;
+        const bool composing = context.composition.length > 0 || context.menu.num_candidates > 0;
+        api_->free_context(&context);
+        if (composing) return false;
+        // ASCII routing must instead pass through the TSF input-mode edit.
+        const char* option = nullptr;
+        switch (button) {
+          case ModeButton::width: option = "full_shape"; break;
+          case ModeButton::script: option = "traditionalization"; break;
+          case ModeButton::punctuation: option = "ascii_punct"; break;
+          case ModeButton::language: break;
+          default: return false;
+        }
+        if (option) api_->set_option(session, option, on(option) ? 0 : 1);
+      }
+      *modes = {on("ascii_mode"), on("full_shape"), on("traditionalization"), on("ascii_punct")};
+      return true;
+    } catch (...) { return false; }
+  }
+
   bool IsAsciiMode(SessionId session) const noexcept {
     try {
       std::lock_guard lock(mutex_);
@@ -1188,6 +1218,9 @@ std::vector<xsime::input::Switch> RimeEngine::InputOptions(const std::string& sc
   return impl_->InputOptions(schema);
 }
 
+bool RimeEngine::StatusModes(SessionId session, ModeButton button, InputModes* modes) noexcept {
+  return impl_->StatusModes(session, button, modes);
+}
 bool RimeEngine::IsAsciiMode(SessionId session) const noexcept {
   return impl_->IsAsciiMode(session);
 }

@@ -147,6 +147,9 @@ add_library(RimesWorkbench STATIC
     src/workbench/provider.cpp
     src/workbench/connection_secrets.cpp
     src/workbench/parity_settings.cpp
+    src/workbench/ssf_import.cpp
+    src/workbench/skin_bar.cpp
+    src/workbench/skin_status_window.cpp
     src/workbench/connection_probe.cpp
     src/workbench/codex_cli.cpp src/workbench/local_translation.cpp
     src/workbench/claude_cli.cpp src/plugin_core/latex_core.cpp
@@ -190,6 +193,7 @@ add_library(RimesWorkbench STATIC
     src/peripherals/mail_platform.cpp
     src/peripherals/mail_view.cpp
 )
+target_link_libraries(RimesWorkbench PRIVATE miniz shlwapi)
 target_link_libraries(RimesWorkbench PUBLIC RimesMailCore RimesCapsuleSync XsimeServicePlatform secur32 dnsapi RimesProductDocuments RimesCore RimesEngine RimesSchemeImport RimesTypingMaterials comdlg32 winhttp ws2_32 bcrypt crypt32 advapi32 user32 d2d1 dwrite shell32 wtsapi32 ole32 oleaut32 uuid comctl32 gdi32 msimg32 dwmapi windowscodecs icu normaliz imm32 mfuuid runtimeobject uxtheme)
 target_include_directories(RimesWorkbench SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 rimes_harden_target(RimesWorkbench)
@@ -638,7 +642,7 @@ if(RIMES_BUILD_TESTS)
     add_test(NAME RimesCandidateWindow COMMAND RimesCandidateWindowTests)
 
     add_executable(RimesSettingsTests src/workbench/settings_tests.cpp)
-    target_link_libraries(RimesSettingsTests PRIVATE RimesWorkbench)
+    target_link_libraries(RimesSettingsTests PRIVATE RimesWorkbench miniz)
     rimes_harden_target(RimesSettingsTests)
     add_test(NAME RimesSettings COMMAND RimesSettingsTests)
 

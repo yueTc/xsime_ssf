@@ -1,5 +1,6 @@
 ﻿#include "ai_choices.hpp"
 #include "provider.hpp"
+#include "../ui/candidate_skin.hpp"
 #include "../plugin_core/morse_core.hpp"
 #include "../plugin_core/reference_core.hpp"
 #include "translation_languages.hpp"
@@ -230,6 +231,7 @@ bool ValidBufferShortcuts(const Settings& value) {
   return true;
 }
 bool ValidSettings(const Settings& value) {
+  if (!value.candidate_skin.empty() && !skin::ValidId(value.candidate_skin)) return false;
   if (!value.input_options.is_object() || value.input_options.size() > 256 || value.input_options.dump().size() > 262144) return false;
   for (const auto& [scope, options] : value.input_options.items()) {
     if (scope.empty() || scope.size() > 256 || !options.is_object() || options.size() > 128) return false;
@@ -343,6 +345,12 @@ bool LoadSettings(Settings* value, std::string* error) {
     candidate.font_size = j.value("font_size", 16U);
     candidate.candidate_count = j.value("candidate_count", 9U);
     candidate.vertical_candidates = j.value("vertical_candidates", false);
+    if (j.contains("show_skin_status") && j["show_skin_status"].is_boolean())
+      candidate.show_skin_status = j["show_skin_status"].get<bool>();
+    if (j.contains("candidate_skin") && j["candidate_skin"].is_string()) {
+      const auto id = j["candidate_skin"].get<std::string>();
+      if (skin::ValidId(id)) candidate.candidate_skin = id;
+    }
     candidate.theme = j.value("theme", "night");
     if (!ValidTheme(candidate.theme)) candidate.theme = "night";
     // Preserve every explicitly saved legacy chord, even Ctrl+Alt+B: an old
@@ -453,6 +461,8 @@ bool SaveSettings(const Settings& value, std::string* error) {
               {"candidate_count", value.candidate_count},
               {"vertical_candidates", value.vertical_candidates},
               {"theme", value.theme},
+              {"candidate_skin", value.candidate_skin},
+              {"show_skin_status", value.show_skin_status},
               {"hotkey_modifiers", value.hotkey_modifiers},
               {"hotkey_key", value.hotkey_key},
               {"send_modifiers", value.send_modifiers},

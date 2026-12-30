@@ -2045,6 +2045,15 @@ void TextService::OnBrokerNotification() {
       continue;
     const auto kind = message->value("kind", "");
     if (message->value("context", 0ULL) != context_generation_) continue;
+    if (kind == "skin_ascii") {
+      DWORD process = 0;
+      GetWindowThreadProcessId(GetForegroundWindow(), &process);
+      if (process == GetCurrentProcessId() && active_context_ && !composition_ &&
+          IsFocusedContext() && GetTickCount64() <= message->value("expires", 0ULL) &&
+          broker_client_->AsciiMode() == message->value("ascii", false))
+        ToggleInputMode();
+      continue;
+    }
     if (kind == "buffer_caret") {
       const auto rect = message->find("rect");
       if (capture_active_ && broker_client_->Capturing() && active_context_ &&
@@ -2066,6 +2075,7 @@ void TextService::OnBrokerNotification() {
       buffer_focus_follow_ = message->value("focusFollow", false);
       candidate_window_.SetFont(
           (std::clamp)(message->value("font", 16U), 10U, 40U));
+      candidate_window_.SetSkin(message->value("candidateSkin", std::string{}));
       candidate_window_.SetVertical(message->value("verticalCandidates", false));
       candidate_window_.SetMetrics(message->value("candidateWidth", 460U), message->value("candidateHeight", 34U), message->value("candidateLabelSize", 10U));
       candidate_window_.SetTheme(ui::ThemeIdOrDefault(

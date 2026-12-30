@@ -155,12 +155,41 @@ bool Runtime::Stopping() {
   return stopping_;
 }
 Target Runtime::Register(std::uint32_t process, std::uint64_t session,
-                         std::uint64_t context) {
+                         std::uint64_t context, ModeHandler modes) {
   std::lock_guard lock(mutex_);
   Target target{process, session, context};
-  sessions_.emplace(session, Entry{target, {}});
+  sessions_.emplace(session, Entry{target, {}, std::move(modes)});
   return target;
 }
+Target Runtime::StatusTarget() {
+  std::lock_guard lock(mutex_);
+  if (stopping_ || !model_.live || model_.live.process != foreground_() ||
+      model_.status == "Protected" || peripheral_target_) return {};
+  const auto it = sessions_.find(model_.live.session);
+  return it != sessions_.end() && it->second.modes && it->second.target == model_.live
+      ? model_.live : Target{};
+}
+
+bool Runtime::StatusModes(Target target, engine::ModeButton button, engine::InputModes* modes) {
+  std::lock_guard lock(mutex_);
+  const auto it = sessions_.find(target.session);
+  if (!modes || !target || stopping_ || model_.live != target || target.process != foreground_() ||
+      model_.status == "Protected" || peripheral_target_ || it == sessions_.end() ||
+      it->second.target != target || !it->second.modes) return false;
+  if (button != engine::ModeButton::none && SettingsBusyLocked()) return false;
+  // The engine callback uses try_lock. Remove retires this entry before the
+  // Broker destroys its Rime session, so no engine session id crosses IPC.
+  if (!it->second.modes(button, modes)) return false;
+  if (button == engine::ModeButton::language) {
+    auto& queue = it->second.events;
+    if (queue.size() >= 64) return false;
+    queue.push_back({{"kind", "skin_ascii"}, {"context", target.context},
+                     {"ascii", modes->ascii}, {"expires", GetTickCount64() + 1000}});
+    event_.notify_all();
+  }
+  return true;
+}
+
 void Runtime::Remove(Target target) {
   std::lock_guard lock(mutex_);
   if (model_.live == target) ++peripheral_focus_revision_;
@@ -261,6 +290,7 @@ void Runtime::CaptureChanged(bool follow_focus) {
          {"candidateLabelSize", settings_.candidate_label_size},
          {"verticalCandidates", settings_.vertical_candidates},
          {"theme", EffectiveTheme(settings_)},
+         {"candidateSkin", settings_.candidate_skin},
          {"sendKey", settings_.send_key},
          {"sendModifiers", settings_.send_modifiers},
          {"previousPluginKey", settings_.previous_plugin_key},

@@ -13,6 +13,20 @@
 namespace rimes::windows::tsf {
 namespace {
 
+constexpr UINT_PTR kSkinTimer = 1;
+
+void DrawSkin(std::uint32_t* dst, int width, int height, unsigned dpi,
+              const skin::Panel& panel, skin::Mode x_mode, skin::Mode y_mode,
+              const std::uint32_t* src) {
+  const auto& s = panel.stretch;
+  const auto xs = SkinAxis(panel.width, width, s.left, s.right, dpi, x_mode);
+  const auto ys = SkinAxis(panel.height, height, s.top, s.bottom, dpi, y_mode);
+  for (int y : ys) {
+    const auto* row = src + y * panel.width;
+    for (int x : xs) *dst++ = row[x];
+  }
+}
+
 std::mutex g_snapshot_mutex;
 CandidateSnapshot g_last_snapshot;
 
@@ -56,11 +70,11 @@ ScreenRect WorkAreaFromCaret(const RECT& caret) noexcept {
   return {work.left, work.top, work.right, work.bottom};
 }
 
-HFONT MakeFont(int height_px, int weight, bool mono) {
+HFONT MakeFont(int height_px, int weight, const wchar_t* face = nullptr) {
   return CreateFontW(-height_px, 0, 0, 0, weight, FALSE, FALSE, FALSE,
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                     mono ? L"Consolas" : L"Microsoft YaHei UI");
+                     face && *face ? face : L"Microsoft YaHei UI");
 }
 
 int MeasureText(HDC dc, HFONT font, const std::wstring& text) {
@@ -144,7 +158,28 @@ bool CandidateWindow::CanPage(int direction) const noexcept {
       (direction < 0 ? snapshot_.has_previous_page : snapshot_.has_next_page));
 }
 
+void CandidateWindow::SetSkin(const std::string& id) {
+  if (id == skin_id_) return;
+  skin_id_ = id;
+  ReloadSkin();
+  if (snapshot_.visible) Update(snapshot_);
+}
+
+void CandidateWindow::ReloadSkin() {
+  if (window_) KillTimer(window_, kSkinTimer);
+  skin_frame_ = 0;
+  use_skin_ = false;
+  skin_ = skin::Load(skin_id_, vertical_);
+}
+
+const skin::Panel* CandidateWindow::ActivePanel() const noexcept {
+  return use_skin_ && skin_ ? &skin_->header.panels[vertical_ ? 1 : 0] : nullptr;
+}
+
 void CandidateWindow::Hide() noexcept {
+  if (window_) KillTimer(window_, kSkinTimer);
+  skin_frame_ = 0;
+  use_skin_ = false;
   snapshot_ = {};
   hover_index_ = -1;
   pressed_index_ = -1;
@@ -228,18 +263,40 @@ void CandidateWindow::LayoutAndShow(
   pressed_index_ = hover_index_ = -1;
   if (window_ && GetCapture() == window_) ReleaseCapture();
   const unsigned int dpi = WindowDpi(window_);
-  const auto metrics = Metrics();
   const ScreenRect work = WorkAreaFromCaret(snapshot.caret_rect);
-  const float available_dip =
-      static_cast<float>(work.width()) * 96.0f / static_cast<float>(dpi);
+  const float dip_per_pixel = 96.f / static_cast<float>(dpi);
+  float available_dip = static_cast<float>(work.width()) * dip_per_pixel;
+  float height_dip = static_cast<float>((std::max)(1L, work.bottom -
+      (std::max)(work.top, snapshot.caret_rect.top))) * dip_per_pixel;
+  // Expanded matrices have their own geometry and always use the native palette.
+  const bool was_skinned = use_skin_;
+  use_skin_ = skin_ && snapshot.matrix_rows.empty();
+  if (const auto* panel = ActivePanel()) {
+    const auto requested = Metrics();
+    use_skin_ = skin_layout_.Prepare(*panel, requested.candidate_font_dip,
+        available_dip, static_cast<float>(work.height()) * dip_per_pixel);
+    if (use_skin_ && skin_->style.y[vertical_ ? 1 : 0] == skin::Mode::fixed) {
+      const float space = skin_layout_.RowSpace(*panel);
+      // Fall back if a user-selected large font cannot fit a fixed illustration.
+      use_skin_ = space >= static_cast<float>(requested.strip_height_dip);
+      if (use_skin_) height_dip = (std::min)(height_dip, static_cast<float>(panel->height));
+    }
+  }
+  const auto metrics = Metrics();
+  const auto* style = use_skin_ ? &skin_->style : nullptr;
+  if (use_skin_) {
+    available_dip -= skin_layout_.left + skin_layout_.right;
+    height_dip = (std::max)(static_cast<float>(metrics.strip_height_dip),
+                           height_dip - skin_layout_.top - skin_layout_.bottom);
+  }
 
   HDC device = GetDC(window_);
   const int cand_px = ui::ScaleDip(metrics.candidate_font_dip, dpi);
   const int label_px = ui::ScaleDip(metrics.label_font_dip, dpi);
   const int ann_px = ui::ScaleDip(metrics.annotation_font_dip, dpi);
-  HFONT cand_bold = MakeFont(cand_px, FW_SEMIBOLD, false);
-  HFONT label_font = MakeFont(label_px, FW_SEMIBOLD, false);
-  HFONT ann_font = MakeFont(ann_px, FW_NORMAL, false);
+  HFONT cand_bold = MakeFont(cand_px, FW_SEMIBOLD, style ? style->chinese : nullptr);
+  HFONT label_font = MakeFont(label_px, FW_SEMIBOLD, style ? style->latin : nullptr);
+  HFONT ann_font = MakeFont(ann_px, FW_NORMAL, style ? style->chinese : nullptr);
 
   std::vector<ui::CandidateStripItem> items;
   items.reserve(snapshot.items.size());
@@ -298,13 +355,17 @@ void CandidateWindow::LayoutAndShow(
     layout = ui::LayoutCandidateMatrixMeasured(items, snapshot.matrix_rows, metrics,
         (std::min)(available_dip, 640.f), snapshot.highlighted);
   } else if (vertical_) {
-    layout = ui::LayoutCandidateStripMeasured(items, metrics, available_dip, true,
-        static_cast<float>((std::max)(1L, work.bottom -
-            (std::max)(work.top, snapshot.caret_rect.top))) * 96.f / static_cast<float>(dpi));
+    layout = ui::LayoutCandidateStripMeasured(items, metrics, available_dip, true, height_dip);
   } else {
     compact_ = ui::LayoutCandidateCompactMeasured(items, metrics, available_dip,
         9, snapshot.highlighted, snapshot.has_previous_page || snapshot.has_next_page);
     layout = compact_;
+  }
+  if (const auto* panel = ActivePanel()) {
+    skin_layout_.Apply(*panel, layout, compact_);
+    if (!was_skinned && panel->count > 1) SetTimer(window_, kSkinTimer, panel->delays[skin_frame_], nullptr);
+  } else {
+    KillTimer(window_, kSkinTimer);
   }
   hit_pills_ = layout.pills;
   snapshot_.visible_indices.clear();
@@ -352,12 +413,23 @@ void CandidateWindow::Paint(HDC) const {
   GetClientRect(window_, &client);
   const unsigned dpi = WindowDpi(window_);
   const auto& palette = ui::Palette(theme_);
+  const auto* panel = ActivePanel();
+  const auto* colors = panel ? &skin_->header : nullptr;
+  const auto* style = panel ? &skin_->style : nullptr;
   const auto metrics = Metrics();
 
   ui::LayeredFrame frame;
   if (!frame.Resize(client.right, client.bottom)) return;
   HDC mem = frame.dc();
-  ui::FillRectColor(mem, client, ui::ToColorRef(palette.candidate));
+  std::vector<std::uint32_t> background;
+  if (panel) {
+    DrawSkin(frame.pixels(), client.right, client.bottom, dpi, *panel,
+             style->x[vertical_ ? 1 : 0], style->y[vertical_ ? 1 : 0],
+             skin_->pixels.data() + skin_frame_ * panel->Area());
+    background.assign(frame.pixels(), frame.pixels() + client.right * client.bottom);
+  } else {
+    ui::FillRectColor(mem, client, ui::ToColorRef(palette.candidate));
+  }
 
   const float scale = static_cast<float>(dpi) / 96.0f;
   auto to_px = [&](const ui::DipRect& r) {
@@ -370,7 +442,7 @@ void CandidateWindow::Paint(HDC) const {
   };
 
   // Strip background covering all rows.
-  if (!snapshot_.items.empty()) {
+  if (!panel && !snapshot_.items.empty()) {
     ui::DipRect strip{0, 0, layout_width_dip_, layout_height_dip_};
     RECT strip_px = to_px(strip);
     ui::FillRoundRect(mem, strip_px, ui::ScaleDip(metrics.strip_radius_dip, dpi),
@@ -383,10 +455,22 @@ void CandidateWindow::Paint(HDC) const {
   const int cand_px = ui::ScaleDip(metrics.candidate_font_dip, dpi);
   const int label_px = ui::ScaleDip(metrics.label_font_dip, dpi);
   const int ann_px = ui::ScaleDip(metrics.annotation_font_dip, dpi);
-  HFONT label_font = MakeFont(label_px, FW_SEMIBOLD, false);
-  HFONT cand_font = MakeFont(cand_px, FW_NORMAL, false);
-  HFONT cand_bold = MakeFont(cand_px, FW_SEMIBOLD, false);
-  HFONT ann_font = MakeFont(ann_px, FW_NORMAL, false);
+  HFONT label_font = MakeFont(label_px, FW_SEMIBOLD, style ? style->latin : nullptr);
+  HFONT cand_font = MakeFont(cand_px, FW_NORMAL, style ? style->chinese : nullptr);
+  HFONT cand_bold = MakeFont(cand_px, FW_SEMIBOLD, style ? style->chinese : nullptr);
+  HFONT ann_font = MakeFont(ann_px, FW_NORMAL, style ? style->chinese : nullptr);
+
+  if (colors && !snapshot_.composition.empty()) {
+    RECT preedit = to_px(skin_layout_.preedit);
+    SetBkMode(mem, TRANSPARENT);
+    SetTextColor(mem, colors->pinyin);
+    const auto preedit_font = MakeFont(cand_px, FW_NORMAL, style->latin);
+    const auto old = SelectObject(mem, preedit_font);
+    DrawTextW(mem, snapshot_.composition.c_str(), -1, &preedit,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(mem, old);
+    if (preedit_font) DeleteObject(preedit_font);
+  }
 
   for (std::size_t i = 0; i < snapshot_.items.size() && i < hit_pills_.size();
        ++i) {
@@ -397,10 +481,10 @@ void CandidateWindow::Paint(HDC) const {
         i == static_cast<std::size_t>(snapshot_.highlighted);
     const bool hovered = hover_index_ >= 0 &&
                          i == static_cast<std::size_t>(hover_index_) && !selected;
-    if (selected) {
+    if (selected && !panel) {
       ui::FillRoundRect(mem, pill, ui::ScaleDip(metrics.pill_radius_dip, dpi),
                         ui::ToColorRef(palette.selection));
-    } else if (hovered) {
+    } else if (hovered && !panel) {
       ui::FillRoundRect(mem, pill, ui::ScaleDip(metrics.pill_radius_dip, dpi),
                         ui::ToColorRef(palette.surface_tertiary));
       ui::StrokeRoundRect(mem, pill, ui::ScaleDip(metrics.pill_radius_dip, dpi),
@@ -413,13 +497,16 @@ void CandidateWindow::Paint(HDC) const {
       const wchar_t key = CandidateSelectionKey(label, i);
       if (key) label.assign(1, key);
     }
+    const auto ink = [&](std::uint32_t normal) {
+      if (colors) return selected || hovered ? colors->highlighted : colors->normal;
+      return ui::ToColorRef(selected ? palette.selection_text : normal);
+    };
     RECT cursor = pill;
     cursor.left += ui::ScaleDip(metrics.pill_padding_dip, dpi);
     cursor.right -= ui::ScaleDip(metrics.pill_padding_dip, dpi);
     SetBkMode(mem, TRANSPARENT);
     if (!label.empty() && cursor.left < cursor.right) {
-      SetTextColor(mem, ui::ToColorRef(selected ? palette.selection_text
-                                                : palette.text_secondary));
+      SetTextColor(mem, ink(palette.text_secondary));
       HFONT prev = static_cast<HFONT>(SelectObject(mem, label_font));
       DrawTextW(mem, label.c_str(), static_cast<int>(label.size()), &cursor,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -432,8 +519,7 @@ void CandidateWindow::Paint(HDC) const {
     if (cursor.left < cursor.right) {
       HFONT use = selected ? cand_bold : cand_font;
       HFONT prev = static_cast<HFONT>(SelectObject(mem, use));
-      SetTextColor(mem, ui::ToColorRef(selected ? palette.selection_text
-                                                : palette.text_primary));
+      SetTextColor(mem, ink(palette.text_primary));
       DrawTextW(mem, snapshot_.items[i].text.c_str(),
                 static_cast<int>(snapshot_.items[i].text.size()), &cursor,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -448,8 +534,7 @@ void CandidateWindow::Paint(HDC) const {
         cursor.left + ui::ScaleDip(6, dpi) < cursor.right) {
       cursor.left += ui::ScaleDip(6, dpi);
       HFONT prev = static_cast<HFONT>(SelectObject(mem, ann_font));
-      SetTextColor(mem, ui::ToColorRef(selected ? palette.selection_text
-                                                : palette.text_muted));
+      SetTextColor(mem, ink(palette.text_muted));
       DrawTextW(mem, snapshot_.items[i].comment.c_str(),
                 static_cast<int>(snapshot_.items[i].comment.size()), &cursor,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
@@ -458,32 +543,35 @@ void CandidateWindow::Paint(HDC) const {
     }
   }
 
-  HFONT separator_font = MakeFont(label_px, FW_NORMAL, false);
-  HFONT previous_separator = static_cast<HFONT>(SelectObject(mem, separator_font));
-  SetTextColor(mem, ui::ToColorRef(palette.border_strong));
-  for (std::size_t i = 1; i < hit_pills_.size(); ++i) {
-    const auto& before = hit_pills_[i - 1];
-    const auto& after = hit_pills_[i];
-    if (before.width() <= 0 || after.width() <= 0 || before.top != after.top) continue;
-    RECT separator = to_px({before.right, before.top, after.left, after.bottom});
-    DrawTextW(mem, L"|", 1, &separator,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  if (!panel) {
+    HFONT separator_font = MakeFont(label_px, FW_NORMAL);
+    HFONT previous_separator = static_cast<HFONT>(SelectObject(mem, separator_font));
+    SetTextColor(mem, ui::ToColorRef(palette.border_strong));
+    for (std::size_t i = 1; i < hit_pills_.size(); ++i) {
+      const auto& before = hit_pills_[i - 1];
+      const auto& after = hit_pills_[i];
+      if (before.width() <= 0 || after.width() <= 0 || before.top != after.top) continue;
+      RECT separator = to_px({before.right, before.top, after.left, after.bottom});
+      DrawTextW(mem, L"|", 1, &separator,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    SelectObject(mem, previous_separator);
+    DeleteObject(separator_font);
   }
-  SelectObject(mem, previous_separator);
-  DeleteObject(separator_font);
 
   // Standard text chevrons keep the pager crisp at the host's DPI; these are
   // font glyphs, not hand-drawn icon paths or externally loaded resources.
   if (compact_.previous.width() > 0) {
-    HFONT pager_font = MakeFont(ui::ScaleDip(20, dpi), FW_NORMAL, false);
+    HFONT pager_font = MakeFont(ui::ScaleDip(20, dpi), FW_NORMAL);
     const auto previous = SelectObject(mem, pager_font);
     for (int direction : {-1, 1}) {
       RECT box = to_px(direction < 0 ? compact_.previous : compact_.next);
       const bool enabled = CanPage(direction);
       const auto index = static_cast<int>(hit_pills_.size()) + (direction > 0 ? 1 : 0);
-      if (enabled && hover_index_ == index)
+      if (enabled && hover_index_ == index && !panel)
         ui::FillRoundRect(mem, box, ui::ScaleDip(4, dpi), ui::ToColorRef(palette.surface_tertiary));
-      SetTextColor(mem, ui::ToColorRef(enabled ? palette.text_secondary : palette.text_muted));
+      SetTextColor(mem, colors && enabled ? colors->highlighted :
+                   ui::ToColorRef(enabled ? palette.text_secondary : palette.text_muted));
       DrawTextW(mem, direction < 0 ? L"\u2039" : L"\u203a", 1, &box,
           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
@@ -495,7 +583,16 @@ void CandidateWindow::Paint(HDC) const {
   if (cand_bold) DeleteObject(cand_bold);
   if (ann_font) DeleteObject(ann_font);
 
-  frame.RoundAlpha(static_cast<float>(ui::ScaleDip(metrics.strip_radius_dip, dpi)));
+  if (panel) {
+    // GDI can clear alpha when drawing glyphs. Preserve untouched transparent artwork.
+    GdiFlush();
+    for (std::size_t i = 0; i < background.size(); ++i) {
+      auto& pixel = frame.pixels()[i];
+      pixel = ((pixel ^ background[i]) & 0xffffffU) ? pixel | 0xff000000U : background[i];
+    }
+  } else {
+    frame.RoundAlpha(static_cast<float>(ui::ScaleDip(metrics.strip_radius_dip, dpi)));
+  }
   frame.Present(window_);
 }
 
@@ -532,6 +629,16 @@ LRESULT CALLBACK CandidateWindow::WindowProcedure(HWND window, UINT message,
       }
       SetWindowLongPtrW(window, GWLP_USERDATA, 0);
       break;
+    case WM_TIMER:
+      if (self && wparam == kSkinTimer && self->IsVisible()) {
+        const auto* panel = self->ActivePanel();
+        if (panel && panel->count > 1) {
+          self->skin_frame_ = (self->skin_frame_ + 1) % panel->count;
+          SetTimer(window, kSkinTimer, panel->delays[self->skin_frame_], nullptr);
+          InvalidateRect(window, nullptr, FALSE);
+        }
+      }
+      return 0;
     case WM_PAINT: {
       PAINTSTRUCT paint{};
       const HDC device = BeginPaint(window, &paint);

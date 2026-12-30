@@ -168,6 +168,71 @@ int main() {
   SendMessageW(popup, WM_LBUTTONUP, 0, matrix_click);
   Check(selected == 3, "second matrix row keeps its flattened mouse index");
   Check(GetForegroundWindow() == foreground, "click ownership preserves no-activation");
+  // A local synthetic cache exercises the actual layered popup without
+  // sharing any user assets or entering an external input context.
+  namespace skin = rimes::windows::skin;
+  const auto root = std::filesystem::temp_directory_path() /
+      (L"xsime-window-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+  Check(std::filesystem::create_directory(root) &&
+        SetEnvironmentVariableW(L"LOCALAPPDATA", root.c_str()), "isolate skin library");
+  const std::string id(64, 'b');
+  std::filesystem::create_directories(skin::Directory());
+  skin::Header header;
+  header.name[0] = L'X';
+  for (int i : {0, 1}) {
+    auto& panel = header.panels[i];
+    panel.width = i ? 280 : 364;
+    panel.height = i ? 250 : 98;
+    panel.count = 2;
+    panel.delays[0] = 330;
+    panel.delays[1] = 340;
+    panel.stretch = {33, 11, 80, 116};
+    panel.preedit = {9, 3, 65, 80};
+    panel.candidates = {2, 5, 50, 80};
+  }
+  skin::Style style;
+  style.size = 24;
+  style.y[0] = skin::Mode::fixed;
+  {
+    std::ofstream out(skin::Path(id), std::ios::binary);
+    out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    for (const auto& panel : header.panels) {
+      std::vector<char> data(static_cast<std::size_t>(panel.Bytes()), static_cast<char>(0xff));
+      out.write(data.data(), panel.Bytes());
+    }
+    out.write(reinterpret_cast<const char*>(&style), sizeof(style));
+    Check(out.good(), "write candidate window skin fixture");
+  }
+  candidate.SetSkin(id);
+  RECT skinned{};
+  GetClientRect(popup, &skinned);
+  Check(skinned.bottom == px(71), "expanded matrix retains native geometry");
+  snapshot.items = {{L"1", L"你好", L""}, {L"2", L"泥好", L""}};
+  snapshot.matrix_rows.clear();
+  snapshot.highlighted = 0;
+  candidate.Update(snapshot);
+  UpdateWindow(popup);
+  GetClientRect(popup, &skinned);
+  Check(candidate.IsVisible() && skinned.bottom == px(98), "fixed-height horizontal skin paints");
+  const auto skin_metrics = candidate.Metrics();
+  Check(skin_metrics.candidate_font_dip == 24 && skin_metrics.strip_height_dip == 28 &&
+        skin_metrics.pill_height_dip == 28 && skin_metrics.separator_width_dip == 0,
+        "skin margins replace the native strip padding and separators");
+  expected_index = 0;
+  const LPARAM shifted = MAKELPARAM(px(62), px(60));
+  SendMessageW(popup, WM_LBUTTONDOWN, MK_LBUTTON, shifted);
+  SendMessageW(popup, WM_TIMER, 1, 0);
+  UpdateWindow(popup);
+  SendMessageW(popup, WM_LBUTTONUP, 0, shifted);
+  Check(selected == 4, "animation keeps the current selection target");
+  candidate.SetVertical(true);
+  UpdateWindow(popup);
+  GetClientRect(popup, &skinned);
+  Check(skinned.bottom == px(250), "vertical orientation reloads its own frames");
+  candidate.SetSkin("");
+  GetClientRect(popup, &skinned);
+  Check(skinned.bottom == px(68), "restoring the native theme clears the skin size");
+  std::filesystem::remove_all(root);
   DestroyWindow(owner);
   Check(!candidate.IsVisible() && !candidate.snapshot().visible,
         "owner destruction retires the candidate HWND and snapshot");
