@@ -45,6 +45,7 @@ struct Settings {
   bool close_after_send = true;
   // Persisted appearance colorway: night|day|quiet|rasta. Default night.
   std::string theme = "night";
+  std::string candidate_skin;  // Empty follows the built-in palette.
   bool ascii = false, traditional = false, ascii_punctuation = false;
   unsigned candidate_count = 9;
   bool vertical_candidates = false;

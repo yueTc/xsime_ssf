@@ -205,6 +205,7 @@ void Runtime::CaptureChanged(bool follow_focus) {
          {"candidateLabelSize", settings_.candidate_label_size},
          {"verticalCandidates", settings_.vertical_candidates},
          {"theme", EffectiveTheme(settings_)},
+         {"candidateSkin", settings_.candidate_skin},
          {"sendKey", settings_.send_key},
          {"sendModifiers", settings_.send_modifiers},
          {"previousPluginKey", settings_.previous_plugin_key},

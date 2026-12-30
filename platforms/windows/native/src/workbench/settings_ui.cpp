@@ -1228,7 +1228,7 @@ LRESULT CALLBACK SettingsUiHost::Procedure(HWND hwnd, UINT message,
         self->updating_controls_ = false;
         if (handled) {
           const auto id = LOWORD(wparam);
-          if ((HIWORD(wparam) == BN_CLICKED &&
+          if (id == 6036 || id == 6037 || (HIWORD(wparam) == BN_CLICKED &&
                (id == 6001 || id == 6002 || id == 6003 || id == 6013 || id == 6016 ||
                 id == 6024 || id == 6025 || id == 6041 || id == 6042 || id == 6050 || id == 6060 || id == 6062)))
             self->QueueSave(true);

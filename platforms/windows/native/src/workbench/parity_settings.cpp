@@ -1,4 +1,6 @@
 ﻿#include "parity_settings.hpp"
+#include "ssf_import.hpp"
+#include "../ui/candidate_skin.hpp"
 #include "chord_profile.hpp"
 #include "codex_cli.hpp"
 #include "local_gateway.hpp"
@@ -299,6 +301,49 @@ struct ParitySettings::Impl {
     profile["leftKeys"] = Utf8(Text(H(6014)));
     profile["rightKeys"] = Utf8(Text(H(6015)));
   }
+  std::vector<std::string> skin_ids;
+  void RefreshSkins() {
+    const HWND picker = H(6036);
+    SendMessageW(picker, CB_RESETCONTENT, 0, 0);
+    skin_ids = {""};
+    SendMessageW(picker, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"跟随内置主题"));
+    int current = 0;
+    try {
+      for (const auto& item : std::filesystem::directory_iterator(skin::Directory())) {
+        if (item.path().extension() != L".xss" || !item.is_regular_file() || item.is_symlink()) continue;
+        const auto id = Utf8(item.path().stem().wstring());
+        if (!skin::ValidId(id)) continue;
+        std::ifstream file(item.path(), std::ios::binary);
+        skin::Header header;
+        if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) || !header.Valid()) continue;
+        if (SendMessageW(picker, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(header.name)) < 0) continue;
+        if (id == config.candidate_skin) current = static_cast<int>(skin_ids.size());
+        skin_ids.push_back(id);
+      }
+    } catch (const std::filesystem::filesystem_error&) {
+      // No library yet, or unavailable in this profile.
+    }
+    SendMessageW(picker, CB_SETCURSEL, current, 0);
+  }
+  bool PickSkin() {
+    wchar_t path[32768]{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = parent;
+    dialog.lpstrFilter = L"搜狗输入法皮肤 (*.ssf)\0*.ssf\0\0";
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = 32768;
+    dialog.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+    if (!GetOpenFileNameW(&dialog)) return false;
+    try {
+      config.candidate_skin = ImportSsf(path);
+      RefreshSkins();
+      return true;
+    } catch (const std::exception& e) {
+      MessageBoxW(parent, Wide(e.what()).c_str(), L"无法导入候选窗皮肤", MB_OK | MB_ICONWARNING);
+      return false;
+    }
+  }
   void File(bool save) {
     CaptureProfile();
     wchar_t path[32768] = L"isaac2026-keymap.json";
@@ -442,6 +487,10 @@ void ParitySettings::Create(HWND parent, const Settings &settings, ConnectorUiSe
   p.Edit(6033);
   p.Edit(6034);
   p.Edit(6035);
+  p.Combo(6036);
+  p.Button(6037, L"导入搜狗皮肤…");
+  p.Label(6136, L"候选窗皮肤");
+  p.RefreshSkins();
   p.Label(6130, L"工作台默认宽度（520–1100）");
   p.Label(6131, L"长按发送全部（500–3000 ms）");
   p.Label(6132, L"系统外观");
@@ -632,8 +681,12 @@ void ParitySettings::Layout(ui::SettingsPage page, int subpage,
       row(6034, 6134, 190);
       row(6035, 6135, 234);
       row(6030, 6130, 278);
-    } else
+    } else {
       row(6032, 6132, 292, true);
+      put(6136, 16, 342, 104, 24);
+      put(6036, 124, 337, w - 286, 180);
+      put(6037, w - 150, 337, 134, 29);
+    }
   } else if (page == ui::SettingsPage::kBuffer && subpage == 0)
     row(6031, 6131, 270);
   // Retained controls stay visible and keep focus/selection during a relayout.
@@ -736,6 +789,13 @@ bool ParitySettings::Command(unsigned id, unsigned notification) {
        notification == CBN_SELCHANGE))
     ++p.generation;
   try {
+    if (id == 6037 && notification == BN_CLICKED) return p.PickSkin();
+    if (id == 6036 && notification == CBN_SELCHANGE) {
+      const auto index = static_cast<std::size_t>(SendMessageW(p.H(id), CB_GETCURSEL, 0, 0));
+      if (index >= p.skin_ids.size()) return false;
+      p.config.candidate_skin = p.skin_ids[index];
+      return true;
+    }
     if (id == 6000 && notification == CBN_SELCHANGE) {
       const auto item = SendMessageW(p.H(6000), CB_GETCURSEL, 0, 0);
       auto selected = SendMessageW(p.H(6000), CB_GETITEMDATA, item, 0);
@@ -962,6 +1022,7 @@ bool ParitySettings::Read(Settings *settings, std::string *error) {
     settings->send_hold_ms = Number(p.H(6031));
     settings->follow_system_theme =
         SendMessageW(p.H(6032), CB_GETCURSEL, 0, 0) == 1;
+    settings->candidate_skin = p.config.candidate_skin;
     settings->candidate_width = Number(p.H(6033));
     settings->candidate_height = Number(p.H(6034));
     settings->candidate_label_size = Number(p.H(6035));

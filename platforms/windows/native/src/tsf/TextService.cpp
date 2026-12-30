@@ -1963,6 +1963,7 @@ void TextService::OnBrokerNotification() {
       buffer_focus_follow_ = message->value("focusFollow", false);
       candidate_window_.SetFont(
           (std::clamp)(message->value("font", 16U), 10U, 40U));
+      candidate_window_.SetSkin(message->value("candidateSkin", std::string{}));
       candidate_window_.SetVertical(message->value("verticalCandidates", false));
       candidate_window_.SetMetrics(message->value("candidateWidth", 460U), message->value("candidateHeight", 34U), message->value("candidateLabelSize", 10U));
       candidate_window_.SetTheme(ui::ThemeIdOrDefault(

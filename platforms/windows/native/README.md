@@ -264,6 +264,19 @@ has a configurable default width and can fold its editor without discarding
 text; new input expands it again. A reliable host-field width still takes
 precedence when explicitly opening or rebinding Buffer.
 
+To import a desktop Sogou candidate skin, open **外观 → 主题 → 导入搜狗皮肤…**
+and choose a local `.ssf` file. Select **跟随内置主题** to restore the regular
+candidate window. The picker deduplicates identical packages by content.
+The importer accepts ZIP packages with a UTF-16LE `skin.ini` and both
+`Scheme_H1` and `Scheme_V1` PNG or GIF backgrounds. It uses the skin's
+text colors and margins with XSIME's candidate sizing and navigation.
+The expanded matrix keeps the native theme. Status bars, mobile layouts
+and protected Skin V3 containers are outside this importer.
+
+The Broker stores decoded frames under `%LOCALAPPDATA%\RIMES\candidate-skins`.
+Hosts that cannot read this cache fall back to the native appearance.
+The package is never installed into Sogou or copied into scheme data.
+
 Settings → Connectors stores multiple OpenAI-compatible API and Codex profiles.
 Only the saved active profile is used for generation and AI translation. Each
 API profile has an independent Windows Credential Manager entry; credentials

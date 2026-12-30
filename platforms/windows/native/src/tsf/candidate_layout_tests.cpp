@@ -2,6 +2,7 @@
 #include "../ui/candidate_strip.hpp"
 #include "../ui/theme.hpp"
 #include "candidate_layout.hpp"
+#include "skin_layout.hpp"
 #include "candidate_navigation.hpp"
 
 #include <cstdlib>
@@ -33,6 +34,28 @@ void Check(bool condition, const char* message) {
     std::cerr << "FAIL: " << message << '\n';
     ++g_failures;
   }
+}
+
+void TestSkinLayout() {
+  skin::Panel panel{};
+  panel.width = 467;
+  panel.height = 148;
+  panel.candidates = {0, 5, 30, 150};
+  panel.preedit = {77, 4, 56, 150};
+  SkinLayout layout;
+  Check(!layout.Prepare(panel, 16, 400, 600), "artwork must fit the monitor");
+  Check(layout.Prepare(panel, 16, 900, 600), "regular monitor fits the skin");
+  ui::CandidateCompactLayout compact;
+  compact.next = {400, 2, 420, 30};
+  ui::CandidateStripLayout strip;
+  strip.width_dip = 430;
+  strip.height_dip = 34;
+  strip.pills = {{4, 5, 64, 29}, {}};
+  layout.Apply(panel, strip, compact);
+  Check(strip.width_dip == 610 && strip.height_dip == 148 &&
+        strip.pills[0].contains(35, 107) && !strip.pills[1].width() &&
+        compact.next.contains(440, 105) && layout.preedit.bottom < strip.pills[0].top,
+        "skin shifts text, hit regions and paging together without reviving hidden items");
 }
 
 void TestPrefersBelowCaret() {
@@ -416,6 +439,7 @@ void TestCandidateMatrixNavigation() {
 }  // namespace
 
 int RunCandidateLayoutTests() {
+  TestSkinLayout();
   TestPrefersBelowCaret();
   TestFlipsAboveWhenNeeded();
   TestClampsToWorkArea();

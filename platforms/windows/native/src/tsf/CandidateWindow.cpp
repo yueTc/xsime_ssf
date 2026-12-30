@@ -13,6 +13,33 @@
 namespace rimes::windows::tsf {
 namespace {
 
+constexpr UINT_PTR kSkinTimer = 1;
+
+// Map the three segments independently so corners and decorations keep
+// their original dimensions while the centre absorbs changes in text size.
+std::vector<int> SkinAxis(int source, int target, int leading, int trailing, unsigned dpi) {
+  const int start = ui::ScaleDip(leading, dpi);
+  const int end = (std::max)(start + 1, target - ui::ScaleDip(trailing, dpi));
+  std::vector<int> map(static_cast<std::size_t>(target));
+  for (int i = 0; i < target; ++i) {
+    if (i < start) map[i] = i * leading / start;
+    else if (i >= end) map[i] = source - trailing + (i - end) * trailing / (target - end);
+    else map[i] = leading + (i - start) * (source - leading - trailing) / (end - start);
+  }
+  return map;
+}
+
+void DrawSkin(std::uint32_t* dst, int width, int height, unsigned dpi,
+              const skin::Panel& panel, const std::uint32_t* src) {
+  const auto& s = panel.stretch;
+  const auto xs = SkinAxis(panel.width, width, s.left, s.right, dpi);
+  const auto ys = SkinAxis(panel.height, height, s.top, s.bottom, dpi);
+  for (int y : ys) {
+    const auto* row = src + y * panel.width;
+    for (int x : xs) *dst++ = row[x];
+  }
+}
+
 std::mutex g_snapshot_mutex;
 CandidateSnapshot g_last_snapshot;
 
@@ -144,7 +171,28 @@ bool CandidateWindow::CanPage(int direction) const noexcept {
       (direction < 0 ? snapshot_.has_previous_page : snapshot_.has_next_page));
 }
 
+void CandidateWindow::SetSkin(const std::string& id) {
+  if (id == skin_id_) return;
+  skin_id_ = id;
+  ReloadSkin();
+  if (snapshot_.visible) Update(snapshot_);
+}
+
+void CandidateWindow::ReloadSkin() {
+  if (window_) KillTimer(window_, kSkinTimer);
+  skin_frame_ = 0;
+  use_skin_ = false;
+  skin_ = skin::Load(skin_id_, vertical_);
+}
+
+const skin::Panel* CandidateWindow::ActivePanel() const noexcept {
+  return use_skin_ && skin_ ? &skin_->header.panels[vertical_ ? 1 : 0] : nullptr;
+}
+
 void CandidateWindow::Hide() noexcept {
+  if (window_) KillTimer(window_, kSkinTimer);
+  skin_frame_ = 0;
+  use_skin_ = false;
   snapshot_ = {};
   hover_index_ = -1;
   pressed_index_ = -1;
@@ -230,8 +278,20 @@ void CandidateWindow::LayoutAndShow(
   const unsigned int dpi = WindowDpi(window_);
   const auto metrics = Metrics();
   const ScreenRect work = WorkAreaFromCaret(snapshot.caret_rect);
-  const float available_dip =
-      static_cast<float>(work.width()) * 96.0f / static_cast<float>(dpi);
+  const float dip_per_pixel = 96.f / static_cast<float>(dpi);
+  float available_dip = static_cast<float>(work.width()) * dip_per_pixel;
+  float height_dip = static_cast<float>((std::max)(1L, work.bottom -
+      (std::max)(work.top, snapshot.caret_rect.top))) * dip_per_pixel;
+  // Expanded matrices have their own geometry and always use the native palette.
+  const bool was_skinned = use_skin_;
+  use_skin_ = skin_ && snapshot.matrix_rows.empty() && skin_layout_.Prepare(
+      skin_->header.panels[vertical_ ? 1 : 0], metrics.candidate_font_dip,
+      available_dip, static_cast<float>(work.height()) * dip_per_pixel);
+  if (use_skin_) {
+    available_dip -= skin_layout_.left + skin_layout_.right;
+    height_dip = (std::max)(static_cast<float>(metrics.strip_height_dip),
+                           height_dip - skin_layout_.top - skin_layout_.bottom);
+  }
 
   HDC device = GetDC(window_);
   const int cand_px = ui::ScaleDip(metrics.candidate_font_dip, dpi);
@@ -298,13 +358,17 @@ void CandidateWindow::LayoutAndShow(
     layout = ui::LayoutCandidateMatrixMeasured(items, snapshot.matrix_rows, metrics,
         (std::min)(available_dip, 640.f), snapshot.highlighted);
   } else if (vertical_) {
-    layout = ui::LayoutCandidateStripMeasured(items, metrics, available_dip, true,
-        static_cast<float>((std::max)(1L, work.bottom -
-            (std::max)(work.top, snapshot.caret_rect.top))) * 96.f / static_cast<float>(dpi));
+    layout = ui::LayoutCandidateStripMeasured(items, metrics, available_dip, true, height_dip);
   } else {
     compact_ = ui::LayoutCandidateCompactMeasured(items, metrics, available_dip,
         9, snapshot.highlighted, snapshot.has_previous_page || snapshot.has_next_page);
     layout = compact_;
+  }
+  if (const auto* panel = ActivePanel()) {
+    skin_layout_.Apply(*panel, layout, compact_);
+    if (!was_skinned && panel->count > 1) SetTimer(window_, kSkinTimer, panel->delays[skin_frame_], nullptr);
+  } else {
+    KillTimer(window_, kSkinTimer);
   }
   hit_pills_ = layout.pills;
   snapshot_.visible_indices.clear();
@@ -352,12 +416,21 @@ void CandidateWindow::Paint(HDC) const {
   GetClientRect(window_, &client);
   const unsigned dpi = WindowDpi(window_);
   const auto& palette = ui::Palette(theme_);
+  const auto* panel = ActivePanel();
+  const auto* colors = panel ? &skin_->header : nullptr;
   const auto metrics = Metrics();
 
   ui::LayeredFrame frame;
   if (!frame.Resize(client.right, client.bottom)) return;
   HDC mem = frame.dc();
-  ui::FillRectColor(mem, client, ui::ToColorRef(palette.candidate));
+  std::vector<std::uint32_t> background;
+  if (panel) {
+    DrawSkin(frame.pixels(), client.right, client.bottom, dpi, *panel,
+             skin_->pixels.data() + skin_frame_ * panel->Area());
+    background.assign(frame.pixels(), frame.pixels() + client.right * client.bottom);
+  } else {
+    ui::FillRectColor(mem, client, ui::ToColorRef(palette.candidate));
+  }
 
   const float scale = static_cast<float>(dpi) / 96.0f;
   auto to_px = [&](const ui::DipRect& r) {
@@ -370,7 +443,7 @@ void CandidateWindow::Paint(HDC) const {
   };
 
   // Strip background covering all rows.
-  if (!snapshot_.items.empty()) {
+  if (!panel && !snapshot_.items.empty()) {
     ui::DipRect strip{0, 0, layout_width_dip_, layout_height_dip_};
     RECT strip_px = to_px(strip);
     ui::FillRoundRect(mem, strip_px, ui::ScaleDip(metrics.strip_radius_dip, dpi),
@@ -388,6 +461,16 @@ void CandidateWindow::Paint(HDC) const {
   HFONT cand_bold = MakeFont(cand_px, FW_SEMIBOLD, false);
   HFONT ann_font = MakeFont(ann_px, FW_NORMAL, false);
 
+  if (colors && !snapshot_.composition.empty()) {
+    RECT preedit = to_px(skin_layout_.preedit);
+    SetBkMode(mem, TRANSPARENT);
+    SetTextColor(mem, colors->pinyin);
+    const auto old = SelectObject(mem, cand_font);
+    DrawTextW(mem, snapshot_.composition.c_str(), -1, &preedit,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(mem, old);
+  }
+
   for (std::size_t i = 0; i < snapshot_.items.size() && i < hit_pills_.size();
        ++i) {
     if (hit_pills_[i].width() <= 0) continue;
@@ -397,10 +480,10 @@ void CandidateWindow::Paint(HDC) const {
         i == static_cast<std::size_t>(snapshot_.highlighted);
     const bool hovered = hover_index_ >= 0 &&
                          i == static_cast<std::size_t>(hover_index_) && !selected;
-    if (selected) {
+    if (selected && !panel) {
       ui::FillRoundRect(mem, pill, ui::ScaleDip(metrics.pill_radius_dip, dpi),
                         ui::ToColorRef(palette.selection));
-    } else if (hovered) {
+    } else if (hovered && !panel) {
       ui::FillRoundRect(mem, pill, ui::ScaleDip(metrics.pill_radius_dip, dpi),
                         ui::ToColorRef(palette.surface_tertiary));
       ui::StrokeRoundRect(mem, pill, ui::ScaleDip(metrics.pill_radius_dip, dpi),
@@ -413,13 +496,16 @@ void CandidateWindow::Paint(HDC) const {
       const wchar_t key = CandidateSelectionKey(label, i);
       if (key) label.assign(1, key);
     }
+    const auto ink = [&](std::uint32_t normal) {
+      if (colors) return selected || hovered ? colors->highlighted : colors->normal;
+      return ui::ToColorRef(selected ? palette.selection_text : normal);
+    };
     RECT cursor = pill;
     cursor.left += ui::ScaleDip(metrics.pill_padding_dip, dpi);
     cursor.right -= ui::ScaleDip(metrics.pill_padding_dip, dpi);
     SetBkMode(mem, TRANSPARENT);
     if (!label.empty() && cursor.left < cursor.right) {
-      SetTextColor(mem, ui::ToColorRef(selected ? palette.selection_text
-                                                : palette.text_secondary));
+      SetTextColor(mem, ink(palette.text_secondary));
       HFONT prev = static_cast<HFONT>(SelectObject(mem, label_font));
       DrawTextW(mem, label.c_str(), static_cast<int>(label.size()), &cursor,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -432,8 +518,7 @@ void CandidateWindow::Paint(HDC) const {
     if (cursor.left < cursor.right) {
       HFONT use = selected ? cand_bold : cand_font;
       HFONT prev = static_cast<HFONT>(SelectObject(mem, use));
-      SetTextColor(mem, ui::ToColorRef(selected ? palette.selection_text
-                                                : palette.text_primary));
+      SetTextColor(mem, ink(palette.text_primary));
       DrawTextW(mem, snapshot_.items[i].text.c_str(),
                 static_cast<int>(snapshot_.items[i].text.size()), &cursor,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -448,8 +533,7 @@ void CandidateWindow::Paint(HDC) const {
         cursor.left + ui::ScaleDip(6, dpi) < cursor.right) {
       cursor.left += ui::ScaleDip(6, dpi);
       HFONT prev = static_cast<HFONT>(SelectObject(mem, ann_font));
-      SetTextColor(mem, ui::ToColorRef(selected ? palette.selection_text
-                                                : palette.text_muted));
+      SetTextColor(mem, ink(palette.text_muted));
       DrawTextW(mem, snapshot_.items[i].comment.c_str(),
                 static_cast<int>(snapshot_.items[i].comment.size()), &cursor,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
@@ -460,7 +544,7 @@ void CandidateWindow::Paint(HDC) const {
 
   HFONT separator_font = MakeFont(label_px, FW_NORMAL, false);
   HFONT previous_separator = static_cast<HFONT>(SelectObject(mem, separator_font));
-  SetTextColor(mem, ui::ToColorRef(palette.border_strong));
+  SetTextColor(mem, colors ? colors->normal : ui::ToColorRef(palette.border_strong));
   for (std::size_t i = 1; i < hit_pills_.size(); ++i) {
     const auto& before = hit_pills_[i - 1];
     const auto& after = hit_pills_[i];
@@ -481,9 +565,10 @@ void CandidateWindow::Paint(HDC) const {
       RECT box = to_px(direction < 0 ? compact_.previous : compact_.next);
       const bool enabled = CanPage(direction);
       const auto index = static_cast<int>(hit_pills_.size()) + (direction > 0 ? 1 : 0);
-      if (enabled && hover_index_ == index)
+      if (enabled && hover_index_ == index && !panel)
         ui::FillRoundRect(mem, box, ui::ScaleDip(4, dpi), ui::ToColorRef(palette.surface_tertiary));
-      SetTextColor(mem, ui::ToColorRef(enabled ? palette.text_secondary : palette.text_muted));
+      SetTextColor(mem, colors && enabled ? colors->highlighted :
+                   ui::ToColorRef(enabled ? palette.text_secondary : palette.text_muted));
       DrawTextW(mem, direction < 0 ? L"\u2039" : L"\u203a", 1, &box,
           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
@@ -495,7 +580,16 @@ void CandidateWindow::Paint(HDC) const {
   if (cand_bold) DeleteObject(cand_bold);
   if (ann_font) DeleteObject(ann_font);
 
-  frame.RoundAlpha(static_cast<float>(ui::ScaleDip(metrics.strip_radius_dip, dpi)));
+  if (panel) {
+    // GDI can clear alpha when drawing glyphs. Preserve untouched transparent artwork.
+    GdiFlush();
+    for (std::size_t i = 0; i < background.size(); ++i) {
+      auto& pixel = frame.pixels()[i];
+      pixel = ((pixel ^ background[i]) & 0xffffffU) ? pixel | 0xff000000U : background[i];
+    }
+  } else {
+    frame.RoundAlpha(static_cast<float>(ui::ScaleDip(metrics.strip_radius_dip, dpi)));
+  }
   frame.Present(window_);
 }
 
@@ -532,6 +626,16 @@ LRESULT CALLBACK CandidateWindow::WindowProcedure(HWND window, UINT message,
       }
       SetWindowLongPtrW(window, GWLP_USERDATA, 0);
       break;
+    case WM_TIMER:
+      if (self && wparam == kSkinTimer && self->IsVisible()) {
+        const auto* panel = self->ActivePanel();
+        if (panel && panel->count > 1) {
+          self->skin_frame_ = (self->skin_frame_ + 1) % panel->count;
+          SetTimer(window, kSkinTimer, panel->delays[self->skin_frame_], nullptr);
+          InvalidateRect(window, nullptr, FALSE);
+        }
+      }
+      return 0;
     case WM_PAINT: {
       PAINTSTRUCT paint{};
       const HDC device = BeginPaint(window, &paint);

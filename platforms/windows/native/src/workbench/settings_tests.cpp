@@ -1,4 +1,7 @@
 #include "provider.hpp"
+#include "ssf_import.hpp"
+#include "../ui/candidate_skin.hpp"
+#include <miniz.h>
 #include "buffer_hotkey.hpp"
 
 #include <filesystem>
@@ -66,6 +69,71 @@ struct IsolatedSettings {
   }
   std::filesystem::path path() const { return root / L"RIMES/settings.json"; }
 };
+
+void TestSsf(const std::filesystem::path& root) {
+  namespace skin = rimes::windows::skin;
+  // A synthetic two-frame 16x16 GIF, clear code before each pixel.
+  std::vector<unsigned char> gif{'G','I','F','8','9','a',16,0,16,0,128,0,0,
+                                 0,0,0,255,255,255};
+  for (int frame = 0; frame < 2; ++frame) {
+    gif.insert(gif.end(), {33,249,4,0,33,0,0,0,44,0,0,0,0,16,0,16,0,0,2,193});
+    for (int i = 0; i < 64; ++i) {
+      if (frame) gif.insert(gif.end(), {12,195,48});
+      else gif.insert(gif.end(), {4,65,16});
+    }
+    gif.insert(gif.end(), {5,0});
+  }
+  gif.push_back(59);
+  // 16x16 RGBA, half-transparent red.
+  constexpr unsigned char png[]{
+      137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,16,0,0,0,16,8,6,0,0,
+      0,31,243,255,97,0,0,0,26,73,68,65,84,120,156,99,248,207,192,208,64,9,102,
+      24,53,96,212,128,81,3,26,134,137,1,0,232,38,127,16,202,150,237,84,0,0,0,
+      0,73,69,78,68,174,66,96,130};
+  std::wstring ini = L"\ufeff[General]\r\nskin_name=样例\r\n[Display]\r\n"
+                     L"zhongwen_color=0x123456\r\nzhongwen_first_color=0x45\r\npinyin_color=0x7689\r\n";
+  for (auto section : {L"[Scheme_H1]\r\npic=panel.gif", L"[Scheme_V1]\r\npic=panel.png"}) {
+    ini += std::wstring(section) + L"\r\nlayout_horizontal=0,5,6\r\n"
+        L"layout_vertical=0,2,2\r\npinyin_marge=3,5,1,2\r\nzhongwen_marge=2,2,1,2\r\n";
+  }
+  mz_zip_archive zip{};
+  void* archive = nullptr;
+  std::size_t size = 0;
+  Check(mz_zip_writer_init_heap(&zip, 0, 0) &&
+        mz_zip_writer_add_mem(&zip, "Skin.ini", ini.data(), ini.size() * sizeof(wchar_t), 6) &&
+        mz_zip_writer_add_mem(&zip, "panel.png", png, sizeof(png), 6) &&
+        mz_zip_writer_add_mem(&zip, "panel.gif", gif.data(), gif.size(), 6) &&
+        mz_zip_writer_finalize_heap_archive(&zip, &archive, &size), "create SSF fixture");
+  mz_zip_writer_end(&zip);
+  const auto path = root / L"皮肤.ssf";
+  std::ofstream(path, std::ios::binary).write(static_cast<const char*>(archive),
+                                              static_cast<std::streamsize>(size));
+  mz_free(archive);
+  const auto id = ImportSsf(path);
+  Check(skin::ValidId(id) && id == ImportSsf(path), "same content has a stable id");
+  for (bool vertical : {false, true}) {
+    auto loaded = skin::Load(id, vertical);
+    Check(loaded && loaded->header.normal == 0x123456 &&
+          std::wstring(loaded->header.name) == L"样例", "decode UTF-16 SSF and colors");
+    const auto& panel = loaded->header.panels[vertical ? 1 : 0];
+    if (vertical) {
+      Check(panel.count == 1 && loaded->pixels.size() == 256 && loaded->pixels[0] == 0x80800000U,
+            "decode PNG into premultiplied BGRA");
+      continue;
+    }
+    Check(panel.count == 2 && panel.delays[0] == 330 && panel.stretch.right == 6 &&
+          loaded->pixels.size() == 512 && loaded->pixels[0] != loaded->pixels[256],
+          "preserve GIF frames, delay and stretch margins");
+  }
+  std::ofstream(path, std::ios::binary).write("Skin\3\0\0\0!", 9);
+  bool rejected = false;
+  try { ImportSsf(path); } catch (const std::exception& e) {
+    rejected = std::string(e.what()).find("Skin V3") != std::string::npos;
+  }
+  Check(rejected && skin::Load(id, false), "protected SSF leaves installed cache intact");
+  std::filesystem::resize_file(skin::Path(id), sizeof(skin::Header) + 1);
+  Check(!skin::Load(id, false) && !skin::Load("../other", true), "ignore truncated cache and paths");
+}
 }  // namespace
 
 int main() {
@@ -85,6 +153,7 @@ int main() {
         failed_index == 1 && unrelated_saves == 1 && !unavailable.Registered(),
         "explicit changed shortcut is still validated and prevents saving on failure");
     IsolatedSettings test;
+    TestSsf(test.root);
     Settings settings;
     Check(LoadSettings(&settings, nullptr) && settings.theme == "night" && settings.ai_connector == "codex-cli" &&
               settings.hotkey_modifiers == (MOD_ALT | MOD_SHIFT) &&
@@ -128,10 +197,15 @@ int main() {
     Check(!SaveSettings(settings, nullptr), "reject unknown connector");
     settings.ai_connector = "codex-cli";
     settings.vertical_candidates = true;
+    settings.candidate_skin = "../bad";
+    Check(!SaveSettings(settings, nullptr), "reject path as a skin id");
+    settings.candidate_skin = std::string(64, 'a');
     Check(SaveSettings(settings, nullptr), "save candidate options");
     Settings candidate_options;
     Check(LoadSettings(&candidate_options, nullptr) && candidate_options.candidate_count == 5 &&
+          candidate_options.candidate_skin == settings.candidate_skin &&
           candidate_options.vertical_candidates, "candidate options persist");
+    settings.candidate_skin.clear();
     for (unsigned invalid : {0U, 10U}) {
       settings.candidate_count = invalid;
       Check(!SaveSettings(settings, nullptr), "reject invalid candidate counts");

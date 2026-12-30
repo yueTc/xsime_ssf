@@ -11,6 +11,7 @@
 
 #include "../ui/candidate_strip.hpp"
 #include "../ui/theme.hpp"
+#include "skin_layout.hpp"
 
 namespace rimes::windows::tsf {
 
@@ -66,9 +67,11 @@ class CandidateWindow {
     if (window_ && GetCapture() == window_) ReleaseCapture();
     if (snapshot_.visible) Update(snapshot_);
   }
+  void SetSkin(const std::string& id);
   void SetVertical(bool vertical) {
     if (vertical_ == vertical) return;
     vertical_ = vertical;
+    ReloadSkin();
     pressed_index_ = -1;
     if (window_ && GetCapture() == window_) ReleaseCapture();
     if (snapshot_.visible) Update(snapshot_);
@@ -104,6 +107,13 @@ class CandidateWindow {
   static bool GetLastSnapshot(CandidateSnapshot* snapshot) noexcept;
 
  private:
+  void ReloadSkin();
+  const skin::Panel* ActivePanel() const noexcept;
+  std::string skin_id_;
+  std::optional<skin::Loaded> skin_;
+  SkinLayout skin_layout_;
+  bool use_skin_ = false;
+  int skin_frame_ = 0;
   std::shared_ptr<void> smooth_shapes_;
   bool EnsureWindow() noexcept;
   void LayoutAndShow(const CandidateSnapshot& snapshot);
