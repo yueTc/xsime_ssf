@@ -226,7 +226,9 @@ final class MailboxMessagesWorkspace: NSViewController, NSSearchFieldDelegate {
         }
         archive.toolTip = thread.archivedAt == nil ? "归档" : "移回收件"
         archive.setAccessibilityLabel(archive.toolTip); archive.isBordered = false
-        toolbar.addArrangedSubview(rename); toolbar.addArrangedSubview(archive)
+        let delete = MailboxActionButton("", symbol: "trash") { [weak self] in self?.confirmDelete(thread.id) }
+        delete.toolTip = "删除"; delete.setAccessibilityLabel("删除"); delete.isBordered = false
+        toolbar.addArrangedSubview(rename); toolbar.addArrangedSubview(archive); toolbar.addArrangedSubview(delete)
         if module == .inbox, let sessionID = thread.terminalSessionID {
             let back = MailboxActionButton("", symbol: "terminal") { [weak self] in
                 guard let self else { return }
@@ -253,7 +255,9 @@ final class MailboxMessagesWorkspace: NSViewController, NSSearchFieldDelegate {
         let name = local ? "本地备注" : message.role == .user ? "你" : message.author ?? thread.source.displayName
         let identity = MailboxUI.label(name, size: 12, weight: .semibold, secondary: local)
         let timestamp = MailboxUI.label(streaming ? "生成中" : MailboxUI.time(message.createdAt), size: 10, secondary: true)
-        let row = MailboxUI.stack([identity, MailboxUI.spacer(), timestamp], vertical: false)
+        let isAIText = AIGeneratedLabel.isNeeded(for: message, in: thread)
+        let row = MailboxUI.stack([identity, MailboxUI.spacer()]
+            + (isAIText ? [MailboxUI.label(AIGeneratedLabel.text, size: 10, secondary: true)] : []) + [timestamp], vertical: false)
         let body = MailboxUI.body(message)
         let block = MailboxUI.stack([row, body], spacing: MailboxUI.messageSpacing)
         if let data = store.imageData(for: message), let image = NSImage(data: data) {
@@ -281,6 +285,17 @@ final class MailboxMessagesWorkspace: NSViewController, NSSearchFieldDelegate {
                     stage.isEnabled = adapter.review(threadID: thread.id).map { adapter.canSendToBuffer(reviewID: $0.id) } ?? false
                 }
                 actions.addArrangedSubview(stage)
+                if let sending = PhoneSending(.shared, except: thread.source.deviceID) {
+                    let phone = MailboxActionButton(sending.title, symbol: PhoneSending.symbol) {}
+                    phone.handler = { [weak self, weak phone] in
+                        guard let phone else { return }
+                        sending.send(from: phone, subject: isAIText ? AIGeneratedLabel.titled(thread.displayTitle) : thread.displayTitle,
+                                     report: { text, _ in self?.feedback.stringValue = text }) { message.body }
+                    }
+                    phone.isEnabled = sending.isAllowed
+                    phone.toolTip = sending.help
+                    actions.addArrangedSubview(phone)
+                }
             }
             actions.addArrangedSubview(MailboxActionButton("存入 Capsule", symbol: "archivebox") { [weak self] in self?.saveToCapsule(message, title: thread.displayTitle) })
             if thread.review?.state == .pending {
@@ -414,6 +429,22 @@ final class MailboxMessagesWorkspace: NSViewController, NSSearchFieldDelegate {
             if result == .alertFirstButtonReturn { self?.perform { try self?.store.renameThread(id, title: field.stringValue) } }
         }
     }
+    /// Deleting is the only way to free a slot under the store's thread cap;
+    /// archiving keeps the thread. A reply still being generated owns its
+    /// thread, so the request is refused until it settles.
+    private func confirmDelete(_ id: UUID) {
+        guard let window = view.window, let thread = store.thread(id: id) else { return }
+        guard !submitting else { feedback.stringValue = "正在生成回复，完成后再删除"; return }
+        let alert = NSAlert(); alert.alertStyle = .warning
+        alert.messageText = "删除「\(thread.displayTitle)」？"
+        alert.informativeText = "这个会话和其中的图片会从本机删除，无法恢复。"
+        alert.addButton(withTitle: "删除"); alert.addButton(withTitle: "取消")
+        alert.buttons.first?.hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { [weak self] result in
+            guard result == .alertFirstButtonReturn else { return }
+            self?.perform { try self?.store.deleteThread(id: id) }
+        }
+    }
     private func stage(_ message: MailboxMessage, threadID: UUID) {
         guard let thread = store.thread(id: threadID) else { return }
         if thread.review != nil {
@@ -421,7 +452,9 @@ final class MailboxMessagesWorkspace: NSViewController, NSSearchFieldDelegate {
             guard let review = adapter.review(threadID: threadID), adapter.canSendToBuffer(reviewID: review.id),
                   adapter.sendToBuffer(reviewID: review.id) else { feedback.stringValue = "这条外部消息当前无法加入 Buffer"; return }
         } else {
-            BufferModel.shared.stageExternalSemantic(message.body, origin: .plugin(id: module.pluginKey.rawID))
+            // An AI's answer is one from a conversation, whichever page shows it, and keeps its label.
+            let from = AIGeneratedLabel.isNeeded(for: message, in: thread) ? MailboxModuleID.chat : module
+            BufferModel.shared.stageExternalSemantic(message.body, origin: .plugin(id: from.pluginKey.rawID))
         }
         feedback.stringValue = "已加入 Buffer，打开 Buffer 后可继续编辑"
     }

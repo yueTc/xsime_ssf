@@ -108,6 +108,8 @@ separate access requirements described below.
   width when expanded, including while Buffer is open; choosing a candidate or
   typing collapses them to one row until expanded again.
   Tap the paper plane for one block; hold it for one second for all remaining blocks.
+  Once a computer is paired, the paper plane sends all of the Buffer to it instead, and
+  holding it picks the computer. Return goes on inserting: a tap for one block, a hold for all.
   The More menu contains explicit source insertion, cursor movement and Clear.
 - Local clipboard in the keyboard's Settings menu and Buffer settings. Collect
   current text uses an explicit native `UIPasteControl` tap and Full Access;
@@ -162,16 +164,27 @@ separate access requirements described below.
   to Photos, system sharing and file export. Image copying is a secondary action.
   Preview pauses automatic insertion and does not consume Buffer or totals. The
   stats tap only previews; images are an opt-in format. Only the latest
-  explicitly saved PNG is retained in the App Group, excluded from backup and
-  deletable in the app. Photos copies are managed separately in Photos.
+  explicitly saved PNG is retained in the App Group, with the five figures on it
+  beside it (`latest.json`) so the app's Home page can show them; both are
+  excluded from backup and deleted together in the app. Nothing
+  is recorded without that explicit save. Photos copies are managed separately
+  in Photos.
 - Compiled-in Buffer plugins with serial, cancellable, revision-bound execution.
   Apple on-device translation on iOS 26+ previews after a 400 ms pause; defaults
   to Simplified Chinese → English. Download languages in the containing app first.
   iOS 17–25 retain offline input and existing AI. No automatic cloud fallback.
 - Multiple HTTPS Chat Completions providers, manual model IDs, optional model lookup,
   endpoint consent, shared device-only Keychain credentials, cancellable streaming.
-- Containing app with keyboard setup, typing playground, profile editor/import/export,
-  privacy and license notices. English and simplified Chinese interface, light/dark,
+- Containing app in four pages switched by a bottom tab bar, each with its own
+  navigation stack: Home (the brand card, which names the signed-in account or
+  leads to sign-in where accounts are offered; the figures of the stats card last
+  saved from the keyboard, as a mosaic of tiles in the app's colours; keyboard
+  setup and typing playground), Plugins (pages inside the page, one per plugin host on the
+  phone, picked with the segmented switch at the top or by swiping sideways:
+  Buffer, with the AI assistants and the Buffer plugins, and Built-in
+  extensions, with slide chords), Settings (schemes, profile import/export,
+  keyboard layout and skins, AI services, data) and Me (account, updates, privacy
+  and license notices). English and simplified Chinese interface, light/dark,
   compact landscape keyboard.
 
 Excluded: Xiaohe, Yoyo/Zhemei/Hanmei, runtime scripts, Mailbox, Capsule, clipboard
@@ -234,6 +247,11 @@ This smoke is not a substitute for keyboard-extension lifecycle or physical test
   port. `scripts/verify.py` enforces source parity and the 427 mapping fixture.
 - UIKit owns key hit testing, candidate UI and `UITextDocumentProxy` insertion.
   Each controller has one Rime session; initialization happens once per process.
+- A session holds a lock on the user dictionary, and iOS ends a process that it
+  suspends with a locked file (`0xdead10cc`). iOS also loads the keyboard where
+  another one is in use, without showing it or saying when it is done with it. So
+  the session exists only while the keyboard shows, and the system is asked for time
+  as long as it does.
 - The containing app alone writes App Group configuration. A missing/inaccessible
   group falls back to offline defaults. Keyboard-local user dictionaries are never
   shared with the app, never synchronized, and excluded from backup.
@@ -257,8 +275,8 @@ This smoke is not a substitute for keyboard-extension lifecycle or physical test
 
 Choose Buffer → Plugins → Apple translation to enable previews for the current
 session, then choose a language pair. Download the on-device language models in
-the containing app first. The paper plane inserts the active result; explicit
-source insertion is available in More. Incomplete translation does not fall back
+the containing app first. The paper plane (Return once a computer is paired)
+inserts the active result; explicit source insertion is available in More. Incomplete translation does not fall back
 to source insertion. Hiding the keyboard clears drafts and disables the active
 plugin for that session.
 

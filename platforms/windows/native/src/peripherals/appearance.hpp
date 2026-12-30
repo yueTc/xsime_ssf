@@ -102,12 +102,14 @@ enum class Glyph {
   Password,
   Terminal,
   Chat,
-  Inbox
+  Inbox,
+  Mail,
+  Phone
 };
 inline Glyph ModuleGlyph(Module m) {
   constexpr Glyph icons[] = {Glyph::Temporary, Glyph::Camera,   Glyph::Notes,
                              Glyph::Resources, Glyph::Password, Glyph::Terminal,
-                             Glyph::Chat,      Glyph::Inbox};
+                             Glyph::Chat,      Glyph::Inbox,    Glyph::Mail};
   return icons[static_cast<unsigned>(m)];
 }
 inline ui::FluentIcon FluentGlyph(Glyph glyph) {
@@ -134,6 +136,8 @@ inline ui::FluentIcon FluentGlyph(Glyph glyph) {
     case Glyph::Terminal: return FluentIcon::kTerminal;
     case Glyph::Chat: return FluentIcon::kChat;
     case Glyph::Inbox: return FluentIcon::kInbox;
+    case Glyph::Phone: return FluentIcon::kPhone;
+    case Glyph::Mail: return FluentIcon::kMailbox;
     default: return FluentIcon::kInfo;
   }
 }

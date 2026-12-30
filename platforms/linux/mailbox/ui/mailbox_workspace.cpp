@@ -1,17 +1,23 @@
+#include "../../product_brand.hpp"
 #include "background_jobs.hpp"
+#include "built_in_ai.hpp"
 #include "capsule_text.hpp"
 #include "chat_jobs.hpp"
 #include "clipboard_desktop.hpp"
 #include "desktop.hpp"
 #include "inbox_actions.hpp"
 #include "launcher_client.hpp"
+#include "mail_workspace.hpp"
 #include "mailbox_buffer_client.hpp"
 #include "mailbox_toast.hpp"
 #include "mailbox_tokens.hpp"
 #include "mailbox_workspace.hpp"
+#include "native_mail_contract.hpp"
 #include "official_catalog.hpp"
+#include "phone_sending.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <ctime>
 #include <deque>
 #include <map>
@@ -28,12 +34,20 @@ const Json& Tokens() {
 int Metric(const char* name) { return Tokens().at("metrics").at(name); }
 std::string Plugin(const std::string& module) { return "builtin.mailbox." + module; }
 bool IsModule(const std::string& module) {
-    return module == "inbox" || module == "chat" || module == "terminal";
+    return module == "inbox" || module == "chat" || module == "terminal" || module == "mail";
+}
+/// Terminal and mail render their own full-height views instead of the thread layout.
+bool Standalone(const std::string& module) { return module == "terminal" || module == "mail"; }
+const Json& MailModule() {
+    static const Json value = Json::parse(rimes::native::kMailContract).at("module");
+    return value;
 }
 std::string Caption(const std::string& module) {
     for (const auto& entry : Tokens().at("modules"))
         if (entry.at("id") == module)
             return entry.at("title");
+    if (module == "mail")
+        return MailModule().at("title");
     return module;
 }
 void Post(std::function<void()> fn) {
@@ -45,6 +59,26 @@ void Post(std::function<void()> fn) {
         },
         new std::function<void()>(std::move(fn)),
         +[](gpointer data) { delete static_cast<std::function<void()>*>(data); });
+}
+// Another part of XSIME may be using the files for a moment. Nothing was written
+// then, so what was pressed is tried again. Never on the window's own thread.
+void Patiently(const std::function<void()>& action) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (;;) {
+        try {
+            return action();
+        } catch (const runtime::StorageBusy&) {
+            if (std::chrono::steady_clock::now() >= until)
+                throw;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+}
+// The row on screen may lag behind the last write. Only a changed conversation
+// refuses what was pressed.
+Json Stored(const Store& store, const Json& row) {
+    auto stored = store.Get(row.at("id"));
+    return ConversationRevision(stored) == ConversationRevision(row) ? stored : row;
 }
 GtkWidget* Named(GtkWidget* widget, const char* name) {
     gtk_widget_set_name(widget, name);
@@ -82,6 +116,8 @@ const Json& ModuleContract(const std::string& module) {
     for (const auto& value : Tokens().at("modules"))
         if (value.at("id") == module)
             return value;
+    if (module == "mail")
+        return MailModule();
     throw std::runtime_error("Unknown Mailbox module");
 }
 GtkWidget* Paragraph(const std::string& body, const char* css = "mailbox-body") {
@@ -111,18 +147,28 @@ GtkWidget* Prose(const std::string& text) {
     gtk_text_buffer_get_end_iter(buffer, &last);
     gtk_text_iter_set_line_offset(&last, 0);
     gtk_text_buffer_apply_tag(buffer, paragraph, &start, &last);
+    // GTK drops a new size asked for during an allocation: a long message kept
+    // the height of its first, narrower layout and ended in an empty page.
     g_signal_connect(view, "size-allocate",
                      G_CALLBACK((+[](GtkWidget* widget, GtkAllocation*, gpointer) {
-                         auto* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(widget));
-                         GtkTextIter end;
-                         gtk_text_buffer_get_end_iter(buffer, &end);
-                         int y = 0, height = 0;
-                         gtk_text_view_get_line_yrange(GTK_TEXT_VIEW(widget), &end, &y, &height);
-                         int requested = 0;
-                         gtk_widget_get_size_request(widget, nullptr, &requested);
-                         const int needed = std::max(1, y + height);
-                         if (requested != needed)
-                             gtk_widget_set_size_request(widget, -1, needed);
+                         g_idle_add_full(
+                             GTK_PRIORITY_RESIZE,
+                             +[](gpointer raw) -> gboolean {
+                                 auto* widget = static_cast<GtkWidget*>(raw);
+                                 auto* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(widget));
+                                 GtkTextIter end;
+                                 gtk_text_buffer_get_end_iter(buffer, &end);
+                                 int y = 0, height = 0;
+                                 gtk_text_view_get_line_yrange(GTK_TEXT_VIEW(widget), &end, &y,
+                                                               &height);
+                                 int requested = 0;
+                                 gtk_widget_get_size_request(widget, nullptr, &requested);
+                                 const int needed = std::max(1, y + height);
+                                 if (requested != needed)
+                                     gtk_widget_set_size_request(widget, -1, needed);
+                                 return G_SOURCE_REMOVE;
+                             },
+                             g_object_ref(widget), g_object_unref);
                      })),
                      nullptr);
     return view;
@@ -311,9 +357,11 @@ struct Workspace::Impl {
     GtkWidget *window, *root_view, *rail, *navigation, *content, *overlay, *layout, *side, *main,
         *index, *search, *filters, *heading, *source, *toolbar, *transcript, *composer, *hint,
         *send, *feedback, *scrim, *placeholder;
-    GtkWidget* badge = nullptr;
+    GtkWidget *badge = nullptr, *mail_badge = nullptr;
     std::unique_ptr<CompletionToast> toast;
+    std::unique_ptr<account::PhoneSending> phones;
     std::unique_ptr<TerminalWorkspace> terminal;
+    std::unique_ptr<MailWorkspace> mail;
     std::map<std::string, std::string> notified;
     std::map<std::string, GtkWidget*> nav;
     std::map<std::string, std::string> grants, selections, drafts, queries, filter_values;
@@ -323,6 +371,7 @@ struct Workspace::Impl {
     std::string module = "inbox", selected, theme = "night", rendered_revision;
     bool busy = false, ready = false, storage_available = false, restoring = false, narrow = false,
          sidebar_visible = false, overlay_sidebar = false, prefs_available = true;
+    std::function<void()> after_busy;
     int width = 1000, height = 700;
     GtkWidget* dialog = nullptr;
     std::map<std::string, bool> creating;
@@ -378,6 +427,15 @@ struct Workspace::Impl {
             SelectModule("inbox", false); SelectThread(id);
         }, [this] { Refresh(); });
         Add(content, terminal->Widget(), true);
+        MailWorkspace::Options mail_options;
+        mail_options.offline = fixture;
+        if (fixture)
+            mail_options.root = root / "mail-fixture";
+        mail = std::make_unique<MailWorkspace>(GTK_WINDOW(window), Tokens().at("metrics"),
+                                               [this] { UpdateNavigation(); }, mail_options);
+        gtk_widget_set_no_show_all(mail->Widget(), TRUE);
+        gtk_widget_hide(mail->Widget());
+        Add(content, mail->Widget(), true);
         ApplyTheme(theme, root_view);
         g_signal_connect(window, "delete-event",
                          G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer p) -> gboolean {
@@ -429,6 +487,11 @@ struct Workspace::Impl {
             clipboard = std::make_unique<capsule::DesktopClipboard>(
                 capsule::DesktopClipboard::Capture{}, [](std::string) {});
             clipboard->Configure(false, true);
+            phones = std::make_unique<account::PhoneSending>([this] {
+                rendered_revision.clear();
+                if (ready) RenderDetail();
+            });
+            g_signal_connect(window, "map", G_CALLBACK((+[](GtkWidget*, gpointer p) { static_cast<Impl*>(p)->phones->Look(); })), this);
             Watch(root);
             Watch(runtime::UserRoot() / "plugins");
             Watch(runtime::UserRoot() / "configuration");
@@ -457,6 +520,7 @@ struct Workspace::Impl {
         clipboard.reset();
         toast.reset();
         terminal.reset();
+        mail.reset();
         if (dialog)
             gtk_widget_destroy(dialog);
         if (auto* provider =
@@ -528,7 +592,7 @@ struct Workspace::Impl {
         auto* top = Row(12);
         auto* titles = Column(4);
         heading = Named(LineLabel("", "mailbox-heading", 19), "mailbox-heading");
-        source = LineLabel("", "mailbox-source", 13);
+        source = Named(LineLabel("", "mailbox-source", 13), "mailbox-source");
         Add(titles, heading);
         Add(titles, source);
         Add(top, titles, true);
@@ -624,9 +688,16 @@ struct Workspace::Impl {
         gtk_widget_set_no_show_all(scrim, TRUE);
         gtk_widget_hide(scrim);
         atk_object_set_name(gtk_widget_get_accessible(scrim), "收起侧栏");
-        g_signal_connect(overlay, "size-allocate",
+        // GTK may forget a widget that is shown while sizes are being handed out,
+        // so the list comes and goes right after that.
+        g_signal_connect(content, "size-allocate",
                          G_CALLBACK(+[](GtkWidget*, GdkRectangle* area, gpointer p) {
-                             static_cast<Impl*>(p)->Layout(area->width);
+                             auto* self = static_cast<Impl*>(p);
+                             if ((area->width < Metric("sidebarBreakpoint")) != self->narrow)
+                                 Post([self, life = self->alive] {
+                                     if (life->load())
+                                         self->Layout();
+                                 });
                          }),
                          this);
     }
@@ -688,13 +759,14 @@ struct Workspace::Impl {
             gtk_widget_hide(window);
         }
         terminal->SetEnabled(!value && grants.count("terminal") && storage_available);
+        mail->SetEnabled(!value && grants.count("mail"));
         ComposerState();
     }
     void RenderNavigation() {
         Clear(navigation);
         nav.clear();
-        badge = nullptr;
-        for (const auto& name : {"terminal", "chat", "inbox"}) {
+        badge = mail_badge = nullptr;
+        for (const auto& name : {"terminal", "chat", "inbox", "mail"}) {
             if (!grants.count(name))
                 continue;
             auto* button = Button("", [this, name] { SelectModule(name); }, "mailbox-nav");
@@ -711,14 +783,15 @@ struct Workspace::Impl {
             gtk_label_set_xalign(GTK_LABEL(label), 0.5);
             Add(column, label);
             gtk_container_add(GTK_CONTAINER(face), column);
-            if (std::string(name) == "inbox") {
-                badge = Class(Label(""), "mailbox-badge");
-                gtk_label_set_xalign(GTK_LABEL(badge), 0.5);
-                gtk_widget_set_size_request(badge, 16, 14);
-                gtk_widget_set_halign(badge, GTK_ALIGN_END);
-                gtk_widget_set_valign(badge, GTK_ALIGN_START);
-                gtk_widget_set_margin_top(badge, 5);
-                gtk_overlay_add_overlay(GTK_OVERLAY(face), badge);
+            if (std::string(name) == "inbox" || std::string(name) == "mail") {
+                auto* count = Class(Label(""), "mailbox-badge");
+                gtk_label_set_xalign(GTK_LABEL(count), 0.5);
+                gtk_widget_set_size_request(count, 16, 14);
+                gtk_widget_set_halign(count, GTK_ALIGN_END);
+                gtk_widget_set_valign(count, GTK_ALIGN_START);
+                gtk_widget_set_margin_top(count, 5);
+                gtk_overlay_add_overlay(GTK_OVERLAY(face), count);
+                (std::string(name) == "inbox" ? badge : mail_badge) = count;
             }
             gtk_container_add(GTK_CONTAINER(button), face);
             gtk_widget_set_size_request(button, Metric("navigationWidth"),
@@ -746,16 +819,32 @@ struct Workspace::Impl {
             auto label = count ? "收件，" + std::to_string(count) + " 条未读" : "收件";
             atk_object_set_name(gtk_widget_get_accessible(nav.at("inbox")), label.c_str());
         }
+        if (mail_badge && mail) {
+            const auto count = mail->UnreadCount();
+            const auto title = count > 9 ? "9+" : std::to_string(count);
+            gtk_label_set_text(GTK_LABEL(mail_badge), title.c_str());
+            gtk_widget_set_visible(mail_badge, count > 0);
+            const auto label = count ? "邮箱，" + std::to_string(count) + " 封未读" : std::string("邮箱");
+            atk_object_set_name(gtk_widget_get_accessible(nav.at("mail")), label.c_str());
+        }
     }
     void SelectModule(const std::string& requested, bool mark_read = true) {
         if (!IsModule(requested) || !grants.count(requested))
             return;
         Revoke();
         module = requested;
-        gtk_widget_set_visible(overlay, module != "terminal");
+        gtk_widget_set_visible(overlay, !Standalone(module));
         gtk_widget_set_visible(terminal->Widget(), module == "terminal");
+        gtk_widget_set_visible(mail->Widget(), module == "mail");
         terminal->SetEnabled(!Protected() && grants.count("terminal") && storage_available);
         terminal->Refresh(state);
+        mail->SetEnabled(!Protected() && grants.count("mail"));
+        if (module == "mail") {
+            mail->Activate();
+            UpdateNavigation();
+            SaveGeometrySoon();
+            return;
+        }
         selected = selections[module];
         rendered_revision.clear();
         gtk_entry_set_text(GTK_ENTRY(search), queries[module].c_str());
@@ -771,7 +860,7 @@ struct Workspace::Impl {
         RenderIndex();
         RenderDetail();
         UpdateNavigation();
-        Layout(gtk_widget_get_allocated_width(overlay));
+        Layout();
         SaveGeometrySoon();
         if (mark_read)
             MarkRead();
@@ -881,6 +970,7 @@ struct Workspace::Impl {
     }
     void RenderDetail() {
         if (module == "terminal") { terminal->Refresh(state); return; }
+        if (module == "mail") return;
         const auto* thread = Selected();
         const auto revision = module + ":" + (thread ? Revision(*thread) : "empty");
         if (revision == rendered_revision) {
@@ -921,7 +1011,8 @@ struct Workspace::Impl {
             gtk_widget_set_tooltip_text(heading, Title(*thread).c_str());
             std::string detail = thread->at("source").at("displayName");
             if (thread->at("source").contains("model") &&
-                !thread->at("source").at("model").is_null())
+                !thread->at("source").at("model").is_null() &&
+                !runtime::IsBuiltInAIRoute(thread->at("source").value("providerRoute", runtime::Json())))
                 detail += " · " + thread->at("source").at("model").get<std::string>();
             detail += " · " + Status(*thread);
             gtk_label_set_text(GTK_LABEL(source), detail.c_str());
@@ -958,6 +1049,8 @@ struct Workspace::Impl {
                 if (local)
                     Class(name, "mailbox-secondary");
                 Add(identity, name, true);
+                if (WrittenByAI(*thread, message))
+                    Add(identity, Named(LineLabel(rimes::branding::kAIGenerated, "mailbox-time", 14), "mailbox-ai-label"));
                 Add(identity, LineLabel(Time(message.at("createdAt")), "mailbox-time", 14));
                 Add(block, identity);
                 Add(block, message.at("format") == "plain" ? Prose(message.at("body"))
@@ -984,6 +1077,7 @@ struct Workspace::Impl {
                         Add(actions, MessageAction(
                                          "text.badge.plus", "加入 Buffer", id, "buffer",
                                          [this, id] { JoinBuffer(id); }, !review || pending));
+                        AddPhone(actions, *thread, message);
                     }
                     Add(actions,
                         MessageAction("archivebox", "存入 Capsule", id, "capsule", [this, id] {
@@ -1024,6 +1118,7 @@ struct Workspace::Impl {
                 auto* identity = Row(8);
                 Add(identity,
                     LineLabel(thread->at("source").at("displayName"), "mailbox-author", 14), true);
+                Add(identity, Named(LineLabel(rimes::branding::kAIGenerated, "mailbox-time", 14), "mailbox-ai-label"));
                 Add(identity, LineLabel("生成中", "mailbox-time", 14));
                 Add(block, identity);
                 streaming = Named(Paragraph("正在生成…"), "mailbox-chat-preview");
@@ -1077,12 +1172,29 @@ struct Workspace::Impl {
         if (retry_chat)
             gtk_widget_set_sensitive(retry_chat, Allowed() && !submitting && !busy && !active);
         gtk_widget_set_sensitive(composer,
-                                 !Protected() && grants.count(module) && module != "terminal");
+                                 !Protected() && grants.count(module) && !Standalone(module));
         gtk_widget_set_sensitive(
             send, Allowed() && !busy && !submitting && !running && !active &&
                       (note || (module == "chat" && (thread || !chat_model.empty()))) &&
                       !capsule::TrimText(Text(composer)).empty());
         atk_object_set_name(gtk_widget_get_accessible(composer), note ? "本地备注" : "消息输入框");
+    }
+    // 发送到手机, while a phone is paired. Not to the phone that the text came from.
+    void AddPhone(GtkWidget* actions, const Json& thread, const Json& message) {
+        if (!phones) return;
+        const auto from = FromDevice(thread.at("source")) ? thread["source"]["identifier"].get<std::string>().substr(std::strlen("device:")) : "";
+        if (phones->Phones(from).empty()) return;
+        // A conversation has none, and a text need not have one.
+        std::string subject = thread.contains("title") && thread["title"].is_string() ? thread["title"].get<std::string>() : "";
+        if (WrittenByAI(thread, message)) subject = std::string(branding::kAIGenerated) + (subject.empty() ? "" : " · " + subject);
+        const auto holder = std::make_shared<GtkWidget*>(nullptr);
+        const account::PhoneSending::Text text{message.at("body"), subject};
+        *holder = MessageAction("iphone", phones->Title().c_str(), message.at("id"), "phone", [this, holder, from, text] {
+            phones->SendFrom(*holder, from, [this, text](const auto& give) { give(Allowed() ? std::optional(text) : std::nullopt); },
+                             [this](const std::string& said, bool) { Notice(said); });
+        }, phones->IsAllowed());
+        gtk_widget_set_tooltip_text(*holder, phones->Help(from).c_str());
+        Add(actions, *holder);
     }
     GtkWidget* MessageAction(const char* icon, const char* title, const std::string& id,
                              const char* action, std::function<void()> run, bool enabled = true) {
@@ -1116,7 +1228,7 @@ struct Workspace::Impl {
             Post([this, life, authorization, epoch, copied] {
                 if (!life->load())
                     return;
-                busy = false;
+                Idle();
                 bool current;
                 {
                     std::lock_guard<std::mutex> lock(authorization->mutex);
@@ -1133,23 +1245,27 @@ struct Workspace::Impl {
         const bool queued = clipboard->Restore(
             std::move(archive), false, finish,
             [this, authorization, epoch, row, message, grant, plugin](const auto& write) {
-                packages.WithEnabledGrant(
-                    plugin, grant,
-                    [&] {
-                        Store source_store(root, {}, [authorization, epoch](const auto& publish) {
-                            std::lock_guard<std::mutex> lock(authorization->mutex);
-                            if (authorization->alive && !authorization->protected_session &&
-                                authorization->epoch == epoch)
-                                publish();
-                        });
-                        source_store.WithMessage(
-                            row.at("id"), Revision(row), message.at("id"),
-                            [&](const Json&, const Json& current, const Commit& gate) {
-                                if (current.at("body") == message.at("body"))
-                                    gate(write);
+                Patiently([&] {
+                    packages.WithEnabledGrant(
+                        plugin, grant,
+                        [&] {
+                            Store source_store(root, {}, [authorization, epoch](const auto& publish) {
+                                std::lock_guard<std::mutex> lock(authorization->mutex);
+                                if (authorization->alive && !authorization->protected_session &&
+                                    authorization->epoch == epoch)
+                                    publish();
                             });
-                    },
-                    false);
+                            // Only this message counts, and its text is compared.
+                            source_store.WithMessage(
+                                row.at("id"), Revision(source_store.Get(row.at("id"))),
+                                message.at("id"),
+                                [&](const Json&, const Json& current, const Commit& gate) {
+                                    if (current.at("body") == message.at("body"))
+                                        gate(write);
+                                });
+                        },
+                        false);
+                });
             });
         if (!queued)
             finish(false);
@@ -1170,12 +1286,11 @@ struct Workspace::Impl {
         gtk_file_filter_add_pattern(png, "*.png");
         gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), png);
         auto callback = new std::function<void(int)>([this, id, row](int response) {
-            if (response == GTK_RESPONSE_ACCEPT && Allowed() && Selected() &&
-                Revision(*Selected()) == Revision(row)) {
+            if (response == GTK_RESPONSE_ACCEPT) {
                 auto* raw = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
                 const std::filesystem::path path = raw ? raw : "";
                 g_free(raw);
-                Mutate(
+                Confirmed(row,
                     [id, path](Store& store, const Json& selected_row) {
                         ExportImage(store, selected_row.at("id"), Revision(selected_row), id, path,
                                     true);
@@ -1211,9 +1326,8 @@ struct Workspace::Impl {
         gtk_dialog_add_buttons(GTK_DIALOG(dialog), "取消", GTK_RESPONSE_CANCEL, "删除",
                                GTK_RESPONSE_ACCEPT, nullptr);
         auto callback = new std::function<void(int)>([this, row](int response) {
-            if (response == GTK_RESPONSE_ACCEPT && Allowed() && Selected() &&
-                Revision(*Selected()) == Revision(row))
-                Mutate([](Store& store, const Json& current) {
+            if (response == GTK_RESPONSE_ACCEPT)
+                Confirmed(row, [](Store& store, const Json& current) {
                     store.Remove(current.at("id"), Revision(current));
                 });
             if (dialog)
@@ -1258,7 +1372,7 @@ struct Workspace::Impl {
                     try {
                         Store store(root);
                         store.WithMessage(
-                            row.at("id"), Revision(row), message.at("id"),
+                            row.at("id"), Revision(Stored(store, row)), message.at("id"),
                             [&](const Json&, const Json& content, const Commit& gate) {
                                 const auto bytes = store.Image(content.at("imageFileName"));
                                 if (!bytes || bytes->size() < 24)
@@ -1383,7 +1497,7 @@ struct Workspace::Impl {
                           Post([this, life, authorization, epoch, status] {
                               if (!life->load())
                                   return;
-                              busy = false;
+                              Idle();
                               bool current;
                               {
                                   std::lock_guard<std::mutex> lock(authorization->mutex);
@@ -1395,9 +1509,31 @@ struct Workspace::Impl {
                               ComposerState();
                           });
                       })) {
-            busy = false;
+            Idle();
             ComposerState();
             Notice("后台正忙，请稍后重试");
+        }
+    }
+    void Idle() {
+        busy = false;
+        if (auto next = std::exchange(after_busy, {}))
+            Post([life = alive, next] {
+                if (life->load())
+                    next();
+            });
+    }
+    // What a dialog about this row was answered with. Marking the row as read,
+    // which happens whenever the window becomes active again, does not undo the
+    // answer, and a write that is still running only delays it.
+    void Confirmed(const Json& row, std::function<void(Store&, const Json&)> action,
+                   std::function<void()> completed = {}) {
+        if (!Allowed() || !Selected() ||
+            ConversationRevision(*Selected()) != ConversationRevision(row)) {
+            Notice("内容已变化，没有完成操作，请再试一次");
+        } else if (busy) {
+            after_busy = [this, row, action, completed] { Confirmed(row, action, completed); };
+        } else {
+            Mutate(action, completed);
         }
     }
     void Mutate(std::function<void(Store&, const Json&)> action,
@@ -1421,27 +1557,29 @@ struct Workspace::Impl {
                               completed, committed, quiet] {
                 bool ok = false;
                 try {
-                    packages.WithEnabledGrant(
-                        plugin, grant,
-                        [&] {
-                            Store store(root, {},
-                                        [authorization, epoch](const std::function<void()>& write) {
-                                            std::lock_guard<std::mutex> lock(authorization->mutex);
-                                            if (authorization->alive &&
-                                                !authorization->protected_session &&
-                                                authorization->epoch == epoch)
-                                                write();
-                                        });
-                            action(store, row);
-                            ok = true;
-                        },
-                        false);
+                    Patiently([&] {
+                        packages.WithEnabledGrant(
+                            plugin, grant,
+                            [&] {
+                                Store store(root, {},
+                                            [authorization, epoch](const std::function<void()>& write) {
+                                                std::lock_guard<std::mutex> lock(authorization->mutex);
+                                                if (authorization->alive &&
+                                                    !authorization->protected_session &&
+                                                    authorization->epoch == epoch)
+                                                    write();
+                                            });
+                                action(store, Stored(store, row));
+                                ok = true;
+                            },
+                            false);
+                    });
                 } catch (const std::exception&) {
                 }
                 Post([this, life, authorization, epoch, ok, completed, committed, quiet] {
                     if (!life->load())
                         return;
-                    busy = false;
+                    Idle();
                     if (ok && committed)
                         committed();
                     bool current;
@@ -1460,7 +1598,7 @@ struct Workspace::Impl {
                     ComposerState();
                 });
             })) {
-            busy = false;
+            Idle();
             Notice("后台繁忙，请稍后重试");
             ComposerState();
         }
@@ -1488,7 +1626,7 @@ struct Workspace::Impl {
             const std::string model = provider.at("model"), name = provider.at("name");
             options.push_back(
                 {{"id", reference.dump()},
-                 {"title", name + " · " + model},
+                 {"title", runtime::IsBuiltInAI(provider) ? name : name + " · " + model},
                  {"preferred", provider.at("id") == configuration.at("activeProvider")},
                  {"source",
                   {{"kind", "openAICompatible"},
@@ -1653,10 +1791,9 @@ struct Workspace::Impl {
         gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),
                           Pad(input));
         auto callback = new std::function<void(int)>([this, input, row](int response) {
-            if (response == GTK_RESPONSE_ACCEPT && Allowed() && Selected() &&
-                Revision(*Selected()) == Revision(row)) {
+            if (response == GTK_RESPONSE_ACCEPT) {
                 const std::string title = gtk_entry_get_text(GTK_ENTRY(input));
-                Mutate([title](Store& store, const Json& selected_row) {
+                Confirmed(row, [title](Store& store, const Json& selected_row) {
                     store.Rename(selected_row.at("id"), Revision(selected_row), title);
                 });
             }
@@ -1685,8 +1822,10 @@ struct Workspace::Impl {
         Mutate([](Store& store, const Json& row) { store.MarkRead(row.at("id"), Revision(row)); },
                {}, {}, true);
     }
-    void Layout(int available) {
-        narrow = available < Metric("sidebarBreakpoint");
+    void Layout() {
+        // 对话 and 收件 have no size of their own while 邮箱 or 终端 is shown.
+        if (const auto width = gtk_widget_get_allocated_width(content); width > 1)
+            narrow = width < Metric("sidebarBreakpoint");
         const bool show = sidebar_preferences[module].value_or(!narrow);
         const bool over = show && narrow;
         if (overlay_sidebar != over) {
@@ -1715,12 +1854,12 @@ struct Workspace::Impl {
         sidebar_preferences[module] =
             sidebar_visible ? (overlay_sidebar ? std::optional<bool>{} : std::optional<bool>{false})
                             : std::optional<bool>{true};
-        Layout(gtk_widget_get_allocated_width(overlay));
+        Layout();
     }
     void Dismiss() {
         if (overlay_sidebar) {
             sidebar_preferences[module].reset();
-            Layout(gtk_widget_get_allocated_width(overlay));
+            Layout();
         }
     }
     void Watch(const std::filesystem::path& path) {
@@ -1783,7 +1922,7 @@ struct Workspace::Impl {
                 } catch (...) {
                 }
                 try {
-                    for (const auto& name : {"terminal", "chat", "inbox"}) {
+                    for (const auto& name : {"terminal", "chat", "inbox", "mail"}) {
                         const auto entry = packages.Inspect(Plugin(name));
                         if (entry.available && entry.enabled)
                             enabled[name] = entry.grant;
@@ -1829,6 +1968,7 @@ struct Workspace::Impl {
                     grants = enabled;
                     terminal->SetEnabled(!Protected() && grants.count("terminal") && storage_available);
                     terminal->Refresh(state);
+                    mail->SetEnabled(!Protected() && grants.count("mail"));
                     if (!configuration.is_null())
                         LoadChatModels(configuration);
                     if (!pending_chat_selection.empty()) {
@@ -1867,7 +2007,7 @@ struct Workspace::Impl {
                     if (changed || first)
                         RenderNavigation();
                     if (grants.empty()) {
-                        gtk_widget_hide(terminal->Widget()); gtk_widget_show(overlay);
+                        gtk_widget_hide(terminal->Widget()); gtk_widget_hide(mail->Widget()); gtk_widget_show(overlay);
                         selected.clear();
                         Clear(index);
                         streaming = cancel_chat = retry_chat = nullptr;
@@ -1982,7 +2122,7 @@ struct Workspace::Impl {
             SelectModule(requested);
         }
         gtk_widget_show_all(root_view);
-        Layout(gtk_widget_get_allocated_width(overlay));
+        Layout();
         UpdateNavigation();
         gtk_widget_set_visible(Find(side, "mailbox-new-chat"), module == "chat");
         gtk_widget_set_visible(feedback, *gtk_label_get_text(GTK_LABEL(feedback)) != '\0');
@@ -2021,6 +2161,7 @@ bool Workspace::NotifyCompleted(const std::string& id) {
         const auto& source = row.at("source");
         const auto kind = source.value("kind", "");
         std::string label = count > 1 ? "Mailbox 有 " + std::to_string(count) + " 条新消息 · 点击查看" :
+            FromDevice(source) ? "收到来自“" + source.value("displayName", "") + "”的文字 · 点击查看" :
             source.value("displayName", "Mailbox") +
             (kind == "codexCLI" || kind == "claudeCodeCLI" || kind == "openAICompatible" ? " 已回复 · 点击查看" : " 发来新消息 · 点击查看");
         if (!host.toast) host.toast = std::make_unique<CompletionToast>([this](const auto& target) { Open("", target); });
@@ -2048,14 +2189,16 @@ void Workspace::Fixture(Snapshot state, const std::string& theme, const std::str
     if (!thread.empty() || module == "chat")
         impl_->SelectThread(thread);
     gtk_widget_show_all(impl_->root_view);
-    gtk_widget_set_visible(impl_->overlay, module != "terminal");
+    gtk_widget_set_visible(impl_->overlay, !Standalone(module));
     gtk_widget_set_visible(impl_->terminal->Widget(), module == "terminal");
-    impl_->Layout(gtk_widget_get_allocated_width(impl_->overlay));
+    gtk_widget_set_visible(impl_->mail->Widget(), module == "mail");
+    impl_->Layout();
     impl_->UpdateNavigation();
 }
 TerminalWorkspace& Workspace::Terminal() { return *impl_->terminal; }
+MailWorkspace& Workspace::Mail() { return *impl_->mail; }
 Json Workspace::Inspect() const {
-    return {{"terminal", impl_->terminal->Inspect()}, {"module", impl_->module},
+    return {{"terminal", impl_->terminal->Inspect()}, {"mail", impl_->mail->Inspect()}, {"module", impl_->module},
             {"thread", impl_->selected},
             {"revision", impl_->state.revision},
             {"busy", impl_->busy},

@@ -85,11 +85,16 @@ Plugin 提供的可信配置。插件设置必须通过
   当前运行时不再注册 My Prompt owner 或配置入口。
 - 默认值必须保持升级前的行为，除非产品明确要求迁移。损坏或不安全的
   敏感配置必须 fail closed，并给出不含敏感值的状态。
+- 升级程序时，官方插件保留用户原来的安装和开关状态，内容换成程序自带的新包，不需要联网。
+  新包要的 `capabilities` 比原来多时，插件仍算已安装，但要用户重新打开；1.2.2 及更早的
+  Windows、Linux、Android 状态没有记下 `capabilities`，按没有变化处理。iPhone 只保留状态，不比较权限。
 - 连接器与缓冲插件 owner 是两个维度。选择 AI 渠道不能暗中切换当前
   缓冲插件；切换插件也不能覆盖连接器凭据。
 
 ## 4. UI 与可访问性
 
+- AI 写的内容旁边必须一直有"内容由 AI 生成"。Buffer 里由宿主显示，插件不用自己画：`DerivedBufferWorkspace.writesWithAI` 默认为
+  `true`，结果确实不经过 AI 的插件才改成 `false`，并把它加进 `aiGeneratedLabelProblem` 里不标识的名单。
 - “设置 › 插件”中所有具有配置 schema 的插件统一显示“设置…”按钮。
 - 表单由宿主生成，密码使用 `NSSecureTextField`；普通文本和安全文本
   都在显式点击“保存”后才持久化。

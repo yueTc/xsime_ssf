@@ -407,9 +407,11 @@ func L(_ zh: String, _ en: String) -> String { RIMES.L(zh, en) }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = TypingCardStore(directory: directory)
-        controller.developmentSaveTypingCard(store: store); XCTAssertNil(try store.load())
+        controller.developmentSaveTypingCard(store: store); XCTAssertNil(try store.load()); XCTAssertNil(store.record())
         controller.developmentCardFullAccess = true
         controller.developmentSaveTypingCard(store: store); XCTAssertEqual(try store.load(), data)
+        // The card's own figures are saved with it, for the app's home page.
+        XCTAssertNotNil(store.record()); XCTAssertEqual(store.record()?.figures, TypingCardSnapshot(session: totals))
         controller.developmentCloseTypingCard(); XCTAssertNil(controller.developmentTypingCardPNG)
         XCTAssertEqual(controller.developmentTypingSession, totals)
         controller.developmentAutoTick(); clock += 2; controller.developmentAutoTick()
@@ -736,6 +738,53 @@ func L(_ zh: String, _ en: String) -> String { RIMES.L(zh, en) }
         let settled = line.blockFrames
         XCTAssertEqual(settled.count, 2)
         if settled.count == 2 { XCTAssertLessThanOrEqual(settled[0].maxX, settled[1].minX + 0.5) }
+    }
+    /// What an AI wrote is labelled for as long as it is on the output line, at the end of the line and off the text.
+    func testAnswersOfAnAIStayLabelled() throws {
+        let (window, controller) = host(); defer { window.isHidden = true }
+        let line = controller.layoutViews.result, buffer = controller.layoutViews.buffer
+        let mark = try XCTUnwrap(buffer.subviews.compactMap { $0 as? AIGeneratedMark }.first)
+        let answer = String(repeating: "春风拂面柳丝长。", count: 12)
+        for plugin: KeyboardPlugin in [.ask, .polish, .poem, .art] {
+            controller.developmentPlugin(plugin, source: "春")
+            XCTAssertTrue(mark.isHidden, "nothing written yet"); XCTAssertEqual(line.trailingAccessoryWidth, 0)
+            controller.developmentPlugin(plugin, source: "春", generating: true)
+            XCTAssertFalse(mark.isHidden, "on its way")
+            controller.developmentPlugin(plugin, source: "春", output: answer)
+            window.layoutIfNeeded(); line.layoutIfNeeded()
+            XCTAssertFalse(mark.isHidden)
+            XCTAssertEqual(mark.frame.maxX, line.frame.maxX, accuracy: 0.5); XCTAssertEqual(mark.frame.midY, line.frame.midY, accuracy: 0.5)
+            XCTAssertGreaterThanOrEqual(line.trailingAccessoryWidth, mark.intrinsicContentSize.width)
+            // The end of a long answer can be scrolled clear of the label.
+            XCTAssertGreaterThanOrEqual(line.contentSize.width - line.trailingAccessoryWidth, try XCTUnwrap(line.blockFrames.last).maxX)
+        }
+        XCTAssertTrue(try XCTUnwrap(mark.text).contains("AI"))
+        // Apple's translation on the device and the user's own words are not an AI's.
+        controller.developmentPlugin(.translate, source: "今天", output: "Today"); XCTAssertTrue(mark.isHidden)
+        controller.developmentPlugin(nil, source: "今天"); XCTAssertTrue(mark.isHidden); XCTAssertEqual(line.trailingAccessoryWidth, 0)
+    }
+    /// A question's answers stay in reach however long the text above them is; other choices scroll along.
+    func testAnswersToAQuestionStayInViewBelowALongText() throws {
+        for size in [CGSize(width: 393, height: 206), CGSize(width: 320, height: 160)] {
+            let panel = KeyboardPanel(frame: CGRect(origin: .zero, size: size))
+            let long = String(repeating: "你提交给犀术AI 的文字会发到服务，再由它交给模型生成回答。", count: 14)
+            var answered: [String] = []
+            panel.show(title: "发送到犀术AI", sections: [PanelSection(title: "", note: long, items: [
+                PanelItem(id: "cancel", title: "取消", symbol: "xmark"), PanelItem(id: "agree", title: "同意并发送", symbol: "paperplane")
+            ], customKey: "1", pinned: true) { answered.append($0) }])
+            panel.layoutIfNeeded()
+            let scroll = try XCTUnwrap(panel.subviews.compactMap { $0 as? UIScrollView }.first)
+            XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height); XCTAssertGreaterThan(scroll.bounds.height, 60)
+            XCTAssertEqual(panel.chips.map(\.item.id), ["cancel", "agree"])
+            for chip in panel.chips {
+                XCTAssertTrue(chip.superview === panel); XCTAssertTrue(panel.bounds.contains(chip.frame), "\(chip.frame)")
+                XCTAssertGreaterThanOrEqual(chip.frame.minY, scroll.frame.maxY)
+            }
+            panel.chips[1].sendActions(for: .touchUpInside); XCTAssertEqual(answered, ["agree"])
+            panel.show(title: "Buffer 设置", sections: [PanelSection(title: "插件", note: long, items: [PanelItem(id: "a", title: "甲")])])
+            XCTAssertEqual(panel.chips.count, 1); XCTAssertTrue(panel.chips[0].superview === scroll)
+            XCTAssertEqual(scroll.frame.maxY, panel.bounds.height); XCTAssertFalse(panel.subviews.contains { $0 is PanelChip })
+        }
     }
     func testEntranceBarFollowsTheUsersAssistantPresetsAndOrder() throws {
         let (window, controller) = host(); defer { window.isHidden = true }
@@ -1663,6 +1712,109 @@ func L(_ zh: String, _ en: String) -> String { RIMES.L(zh, en) }
         controller.developmentBuffer(nil); window.layoutIfNeeded()
         XCTAssertTrue(preset.accessibilityActivate())
         XCTAssertEqual(controller.layoutProxy.insertions, ["😀", "😀"])
+    }
+    /// Renders the nine-key keyboard, idle and composing, in light and dark for review next to the reference.
+    /// The nine-key layout follows the reference shown in pull request 369:
+    /// punctuation | 3×3 letters | ⌫ 重输 换行, then 符号 | 123 space 中/英 | 换行.
+    func testNineKeyGeometryFollowsTheReferenceProportions() throws {
+        for (width, landscape) in [(320.0, false), (393.0, false), (430.0, false), (852.0, true)] as [(CGFloat, Bool)] {
+            let geometry = StandardKeyboardGeometry.make(width: width, mode: .nineKey, landscape: landscape)
+            let gap: CGFloat = landscape ? 5 : 6
+            let unit = NineKeyProportions.letterColumn(width: width, gap: gap)
+            let side = unit * NineKeyProportions.sideColumn
+            XCTAssertEqual(2 * side + 3 * unit + 4 * gap, width, accuracy: 0.01)
+            XCTAssertEqual(geometry.keys.map(\.text), (1...9).map(String.init))
+            XCTAssertEqual(geometry.keys.map(\.label), ["@#", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"])
+            for (index, key) in geometry.keys.enumerated() {
+                XCTAssertEqual(key.frame.width, unit, accuracy: 0.01)
+                XCTAssertEqual(key.frame.minX, side + gap + CGFloat(index % 3) * (unit + gap), accuracy: 0.01)
+            }
+            let rows = Set(geometry.keys.map { $0.frame.minY })
+            XCTAssertEqual(rows.count, 3)
+            let row = try XCTUnwrap(geometry.keys.first?.frame.height)
+            func control(_ action: StandardKeyControl) throws -> CGRect { try XCTUnwrap(geometry.controls[action], "\(action)") }
+            // Left column: the punctuation list spans the three letter rows; 符号 sits below it.
+            let punctuation = try control(.punctuation), symbols = try control(.symbols)
+            XCTAssertEqual(punctuation.minX, 0); XCTAssertEqual(punctuation.width, side, accuracy: 0.01)
+            XCTAssertEqual(punctuation.minY, 0); XCTAssertEqual(punctuation.maxY, try XCTUnwrap(geometry.keys.last).frame.maxY, accuracy: 0.01)
+            XCTAssertEqual(symbols.minX, 0); XCTAssertEqual(symbols.maxY, geometry.height, accuracy: 0.01)
+            // Right column: Delete, 重输, then 换行 across the last two rows.
+            let delete = try control(.backspace), reset = try control(.reset), enter = try control(.enter)
+            for frame in [delete, reset, enter] { XCTAssertEqual(frame.maxX, width, accuracy: 0.01); XCTAssertEqual(frame.width, side, accuracy: 0.01) }
+            XCTAssertEqual(delete.minY, 0); XCTAssertEqual(reset.height, row, accuracy: 0.01)
+            XCTAssertEqual(enter.maxY, geometry.height, accuracy: 0.01); XCTAssertGreaterThan(enter.height, 2 * row)
+            // Bottom row: 123 and 中/英 are NineKeyProportions.bottomKey letter columns wide; Space takes the rest.
+            let numbers = try control(.numbers), space = try control(.space), language = try control(.language)
+            XCTAssertEqual(numbers.minX, side + gap, accuracy: 0.01)
+            XCTAssertEqual(numbers.width, unit * NineKeyProportions.bottomKey, accuracy: 0.01)
+            XCTAssertEqual(language.width, numbers.width, accuracy: 0.01)
+            XCTAssertEqual(language.maxX, width - side - gap, accuracy: 0.01)
+            XCTAssertEqual(space.minX, numbers.maxX + gap, accuracy: 0.01); XCTAssertEqual(space.maxX + gap, language.minX, accuracy: 0.01)
+            XCTAssertNil(geometry.controls[.emoji]); XCTAssertNil(geometry.controls[.shift])
+        }
+    }
+    func testNineKeyCapsCarryTheirDigitAndSlideUpTypesIt() {
+        let surface = KeySurface(frame: CGRect(x: 0, y: 0, width: 381, height: 206))
+        surface.standardMode = .nineKey; surface.layoutIfNeeded()
+        XCTAssertEqual(OrdinaryKeyGesture.alternate(for: "5", nineKey: true, english: false), "5")
+        XCTAssertEqual(OrdinaryKeyGesture.alternate(for: "1", nineKey: true, english: false), "1")
+        XCTAssertNil(OrdinaryKeyGesture.alternate(for: "a", nineKey: true, english: false))
+        surface.longPressSwipeSymbols = true
+        var alternate: String?
+        surface.onAlternate = { alternate = $0 }
+        surface.developmentOrdinaryGesture(key: "8", duration: 0.5)
+        XCTAssertEqual(alternate, "8")
+    }
+    func testHeightDiagnosticReportsEachNewMismatchOnce() {
+        var diagnostic = KeyboardHeightDiagnostic()
+        var sample = KeyboardHeightDiagnostic.Sample(requested: 260, laidOut: 260, container: 260, topInset: 5, width: 393, widthSource: "view",
+            landscape: false, buffer: false, candidates: true, expanded: false, spellings: false, heightNudge: 0, extra: "none", provisional: false, recoveries: 0)
+        XCTAssertNil(diagnostic.report(sample))
+        sample.container = 340
+        let message = diagnostic.report(sample)
+        XCTAssertNotNil(message); XCTAssertTrue(message?.contains("container=340.0") == true)
+        XCTAssertTrue(message?.contains("orientation=portrait") == true)
+        XCTAssertNil(diagnostic.report(sample), "The same mismatch is reported once")
+        sample.heightNudge = 1
+        XCTAssertNotNil(diagnostic.report(sample))
+        sample.container = 260; sample.heightNudge = 0
+        XCTAssertNil(diagnostic.report(sample))
+    }
+    /// #184: a keystroke redraws the caps it touched and leaves the rest of the keyboard's layout alone.
+    func testKeystrokeRedrawsOnlyTouchedCapsAndSkipsKeyboardRelayout() throws {
+        for layout in [OrdinaryKeyboardLayout.qwerty, .nineKey] {
+            let (window, controller) = host(); defer { window.isHidden = true }
+            controller.developmentOrdinaryAppearance(layout: layout); controller.developmentChoose(.pinyin)
+            let surface = controller.layoutViews.keys
+            let keys = layout == .nineKey ? ["6", "4", "4", "2", "6"] : ["n", "i", "h", "a", "o"]
+            surface.developmentOrdinaryGesture(key: keys[0], duration: 0.05, dy: 0)
+            window.layoutIfNeeded()
+            let full = surface.developmentFullRedraws, skipped = controller.developmentSkippedLayouts, touched = surface.developmentInvalidatedKeys
+            for key in keys.dropFirst() {
+                surface.developmentOrdinaryGesture(key: key, duration: 0.05, dy: 0)
+                window.layoutIfNeeded()
+            }
+            XCTAssertEqual(controller.developmentRaw.replacingOccurrences(of: "'", with: "").count, keys.count, "\(layout)")
+            XCTAssertEqual(surface.developmentFullRedraws, full, "\(layout): a keystroke redrew every cap")
+            XCTAssertEqual(surface.developmentInvalidatedKeys - touched, 2 * (keys.count - 1), "\(layout): press and release each redraw one cap")
+            XCTAssertGreaterThanOrEqual(controller.developmentSkippedLayouts - skipped, keys.count - 1, "\(layout): a keystroke relaid out the whole keyboard")
+            // Committing empties the strip; the next composition reuses its buttons instead of building new ones.
+            let strip = controller.layoutViews.candidates, shown = strip.buttons.count
+            XCTAssertGreaterThan(shown, 0)
+            controller.developmentEnter(); strip.update([]); window.layoutIfNeeded()
+            XCTAssertTrue(strip.buttons.isEmpty)
+            let made = strip.developmentButtonsMade
+            for key in keys { surface.developmentOrdinaryGesture(key: key, duration: 0.05, dy: 0); window.layoutIfNeeded() }
+            XCTAssertEqual(strip.buttons.count, shown, "\(layout)")
+            XCTAssertEqual(strip.developmentButtonsMade, made, "\(layout): a new composition built new candidate buttons")
+            XCTAssertTrue(strip.buttons.allSatisfy { !$0.isHidden }, "\(layout)")
+            // A reused button reports the index it is shown at, not the one it was built for.
+            var chosen: Int?
+            let onSelect = strip.onSelect; strip.onSelect = { chosen = $0 }
+            strip.buttons.last?.sendActions(for: .touchUpInside)
+            XCTAssertEqual(chosen, strip.buttons.count - 1, "\(layout)")
+            strip.onSelect = onSelect
+        }
     }
     private func host(width: CGFloat = 393) -> (UIWindow, KeyboardViewController) {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 874))

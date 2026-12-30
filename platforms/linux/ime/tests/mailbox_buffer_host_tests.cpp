@@ -1,4 +1,5 @@
 #include "buffer/buffer_service.hpp"
+#include "mail_store.hpp"
 #include "mailbox_buffer_client.hpp"
 #include "official_catalog.hpp"
 #include <fcitx-utils/eventdispatcher.h>
@@ -54,6 +55,8 @@ int main() {
         rimes::plugins::Registry registry;
         registry.Register(rimes::plugins::CompiledAdapters().at("builtin.mailbox.inbox"));
         registry.ApplyState("builtin.mailbox.inbox", true, true);
+        registry.Register(rimes::plugins::CompiledAdapters().at("builtin.mailbox.mail"));
+        registry.ApplyState("builtin.mailbox.mail", true, true);
         std::mutex pending_mutex;
         std::vector<std::function<void()>> pending;
         auto post = [&](auto fn) {
@@ -149,10 +152,16 @@ int main() {
                     auto wait_journal = [&](const std::string& id) {
                         const auto deadline =
                             std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                        while (!store.Get(id).contains("linuxBufferTransfer")) {
+                        // A step queued before the record was written may run; the one
+                        // queued after it would finish the transfer and remove the record.
+                        const auto queued = [&] {
+                            std::lock_guard lock(pending_mutex);
+                            return !pending.empty();
+                        };
+                        for (bool before = queued(); !store.Get(id).contains("linuxBufferTransfer"); before = queued()) {
                             Check(std::chrono::steady_clock::now() < deadline,
                                   "transfer never reached durable review");
-                            pump();
+                            if (before) pump();
                             std::this_thread::sleep_for(std::chrono::milliseconds(3));
                         }
                     };
@@ -262,6 +271,67 @@ int main() {
                         Check(host->model().empty() && client->commits.size() == 3,
                               "cancelled receipt changed Buffer or target");
                     });
+                    // 邮箱: the client sends only account + UID + digest; the host reads the
+                    // body from the local mail cache and rejects any other text.
+                    {
+                        rimes::mail::MailStore mail(root / "mail");
+                        rimes::mail::Account account;
+                        account.id = "6F1C2A4B-0D3E-4F5A-8B9C-1D2E3F4A5B6C";
+                        account.address = "reader@example.com";
+                        account.imap_host = "imap.example.com";
+                        account.smtp_host = "smtp.example.com";
+                        mail.UpsertAccount(account);
+                        rimes::mail::InboxResult inbox;
+                        inbox.status.uid_validity = 7;
+                        rimes::mail::MessageSummary summary;
+                        summary.account_id = account.id;
+                        summary.uid = 42;
+                        summary.subject = "测试邮件";
+                        inbox.messages.push_back(summary);
+                        mail.ApplyInbox(account.id, inbox, 1797300000);
+                        rimes::mail::MessageBody body;
+                        body.text = "邮件正文第一行\n第二行";
+                        mail.StoreBody(summary, body);
+                        auto mail_request = [&](const std::string& text) {
+                            return std::async(std::launch::async, [account, text] {
+                                try {
+                                    ReceiveMailInBuffer(account.id, 42, text, [] { return true; });
+                                    return true;
+                                } catch (const std::exception& error) {
+                                    std::cerr << "mail receipt: " << error.what() << '\n';
+                                    return false;
+                                }
+                            });
+                        };
+                        auto forged = mail_request("伪造的正文");
+                        Check(!finish(forged), "mail receipt accepted text the host did not read");
+                        main([&] { Check(host->model().empty(), "forged mail changed Buffer"); });
+                        // The cancelled 收件 receipt above may still be finishing its
+                        // cleanup retry; the host refuses new receipts until it is idle.
+                        bool received = false;
+                        for (int attempt = 0; attempt < 6 && !received; ++attempt) {
+                            if (attempt) {
+                                for (int i = 0; i < 60; ++i) {
+                                    pump();
+                                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                                }
+                            }
+                            auto genuine = mail_request(body.text);
+                            received = finish(genuine);
+                        }
+                        Check(received, "mail receipt failed");
+                        main([&] {
+                            Check(host->model().staged_text() == body.text && client->commits.size() == 3,
+                                  "mail receipt lost text or delivered automatically");
+                            host->model().discard_for_privacy();
+                        });
+                        main([&] {
+                            registry.ApplyState("builtin.mailbox.mail", true, false);
+                            host->Publish();
+                        });
+                        auto disabled = mail_request(body.text);
+                        Check(!finish(disabled), "disabled mail module accepted receipt");
+                    }
                     std::cout
                         << "Mailbox -> production Fcitx Buffer: source CAS, duplicate/capacity "
                            "rejection, password protection, late focus/grant/cancel rollback and "
