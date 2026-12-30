@@ -214,6 +214,10 @@ int main() {
   UpdateWindow(popup);
   GetClientRect(popup, &skinned);
   Check(candidate.IsVisible() && skinned.bottom == px(98), "fixed-height horizontal skin paints");
+  const auto skin_metrics = candidate.Metrics();
+  Check(skin_metrics.candidate_font_dip == 24 && skin_metrics.strip_height_dip == 28 &&
+        skin_metrics.pill_height_dip == 28 && skin_metrics.separator_width_dip == 0,
+        "skin margins replace the native strip padding and separators");
   expected_index = 0;
   const LPARAM shifted = MAKELPARAM(px(62), px(60));
   SendMessageW(popup, WM_LBUTTONDOWN, MK_LBUTTON, shifted);

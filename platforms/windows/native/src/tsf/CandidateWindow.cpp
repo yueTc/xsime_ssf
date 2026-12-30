@@ -543,19 +543,21 @@ void CandidateWindow::Paint(HDC) const {
     }
   }
 
-  HFONT separator_font = MakeFont(label_px, FW_NORMAL, style ? style->latin : nullptr);
-  HFONT previous_separator = static_cast<HFONT>(SelectObject(mem, separator_font));
-  SetTextColor(mem, colors ? colors->normal : ui::ToColorRef(palette.border_strong));
-  for (std::size_t i = 1; i < hit_pills_.size(); ++i) {
-    const auto& before = hit_pills_[i - 1];
-    const auto& after = hit_pills_[i];
-    if (before.width() <= 0 || after.width() <= 0 || before.top != after.top) continue;
-    RECT separator = to_px({before.right, before.top, after.left, after.bottom});
-    DrawTextW(mem, L"|", 1, &separator,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  if (!panel) {
+    HFONT separator_font = MakeFont(label_px, FW_NORMAL);
+    HFONT previous_separator = static_cast<HFONT>(SelectObject(mem, separator_font));
+    SetTextColor(mem, ui::ToColorRef(palette.border_strong));
+    for (std::size_t i = 1; i < hit_pills_.size(); ++i) {
+      const auto& before = hit_pills_[i - 1];
+      const auto& after = hit_pills_[i];
+      if (before.width() <= 0 || after.width() <= 0 || before.top != after.top) continue;
+      RECT separator = to_px({before.right, before.top, after.left, after.bottom});
+      DrawTextW(mem, L"|", 1, &separator,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    SelectObject(mem, previous_separator);
+    DeleteObject(separator_font);
   }
-  SelectObject(mem, previous_separator);
-  DeleteObject(separator_font);
 
   // Standard text chevrons keep the pager crisp at the host's DPI; these are
   // font glyphs, not hand-drawn icon paths or externally loaded resources.
